@@ -3,7 +3,9 @@ import {
   Building2, CalendarRange, CheckSquare, ChevronDown, Command, History, LayoutDashboard,
   Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Share2, Sun, Trash2, Users, X,
 } from 'lucide-react';
+import { AccessPanel } from './components/AccessPanel';
 import { ActivitiesView } from './components/ActivitiesView';
+import { NewPasswordScreen } from './components/NewPasswordScreen';
 import { AuthGate } from './components/AuthGate';
 import { AmbientBackground } from './components/AmbientBackground';
 import { BrandLogo } from './components/BrandLogo';
@@ -54,7 +56,12 @@ const NAV_GROUPS: { key: 'kerja' | 'kelola' | 'sistem'; label: string; items: Na
 
 const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
+// Dibaca sebelum klien Supabase dibuat, karena klien menghapus hash setelah memprosesnya.
+const AUTH_HASH = new URLSearchParams(window.location.hash.slice(1));
+const LINK_ERROR = AUTH_HASH.get('error_code') ? 'Tautan email tidak valid atau sudah kedaluwarsa. Minta tautan baru.' : '';
+
 export default function App() {
+  const [recovery, setRecovery] = useState(() => AUTH_HASH.get('type') === 'recovery' || Boolean(LINK_ERROR));
   const viewRef = useRef<HTMLDivElement>(null);
   const syncQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemeMode());
@@ -96,6 +103,8 @@ export default function App() {
     setRemoteLoading(true);
     try {
       const resolvedUserId = userId ?? (await client.auth.getUser()).data.user?.id ?? '';
+      const claim = await client.rpc('claim_org_invites');
+      if (claim.error) console.warn('claim_org_invites:', claim.error.message);
       const [remote, roles] = await Promise.all([
         fetchWorkspaceFromSupabase(client),
         resolvedUserId ? fetchUserOrgRoles(client, resolvedUserId) : Promise.resolve({}),
@@ -130,6 +139,13 @@ export default function App() {
     restoreSession();
     return () => { active = false; };
   }, [supabaseConfig, loadRemoteWorkspace]);
+
+  useEffect(() => {
+    const client = getSupabaseClient(supabaseConfig);
+    if (!client) return;
+    const { data } = client.auth.onAuthStateChange((event) => { if (event === 'PASSWORD_RECOVERY') setRecovery(true); });
+    return () => data.subscription.unsubscribe();
+  }, [supabaseConfig]);
 
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); saveThemeMode(theme); }, [theme]);
   useEffect(() => { if (sessionMode === 'demo') saveDemoWorkspace(workspace); }, [workspace, sessionMode]);
@@ -494,6 +510,23 @@ export default function App() {
     return <SharedActivityView token={shareToken} supabaseConfig={supabaseConfig} />;
   }
 
+  const recoveryClient = recovery ? getSupabaseClient(supabaseConfig) : null;
+  if (recoveryClient) {
+    return (
+      <NewPasswordScreen
+        client={recoveryClient}
+        linkError={LINK_ERROR}
+        onDone={() => {
+          window.history.replaceState(null, '', window.location.pathname);
+          setRecovery(false);
+          setUserEmail('');
+          setOrgRoles({});
+          setSessionMode('gate');
+        }}
+      />
+    );
+  }
+
   if (checkingSession) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6" style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}>
@@ -654,7 +687,8 @@ export default function App() {
                       {activeTab === 'dashboard' && <DashboardView activity={currentActivity} tasks={currentActivityTasks} members={orgMembers} onOpenTask={(t) => { setEditingTask(t); setTaskModalOpen(true); }} onCreateTask={openNewTask} onGoTasks={(s = 'ALL', u = false) => { setTaskPresetStatus(s); setTaskPresetUrgent(u); setActiveTab('tasks'); }} />}
                       {activeTab === 'tasks' && <TasksView tasks={currentActivityTasks} members={orgMembers} currentUserEmail={userEmail} initialStatusFilter={taskPresetStatus} initialUrgentOnly={taskPresetUrgent} onOpenTask={(t) => { setEditingTask(t); setTaskModalOpen(true); }} onQuickComplete={handleQuickComplete} onCreateTask={openNewTask} onBulkTrash={handleTrashTasks} onBulkUpdate={handleBulkUpdateTasks} />}
                       {activeTab === 'activities' && <ActivitiesView organizationId={activeOrgId} activities={orgActivities} tasks={workspace.tasks} activeActivityId={currentActivity?.id ?? null} onSelectActivity={(id) => { setActiveActivityId(id); setActiveTab('dashboard'); }} onSaveActivity={handleSaveActivity} onToggleArchive={handleToggleArchiveActivity} onTrashActivity={handleTrashActivity} canManageWork={canManage} onCopyMembers={handleCopyMembers} />}
-                      {activeTab === 'members' && <MembersView organizationId={activeOrgId} members={orgMembers} tasks={workspace.tasks} activeActivity={currentActivity} activities={orgActivities} canManageWork={canManage} onAddMember={handleAddMember} onBulkAddMembers={handleBulkAddMembers} onUpdateMember={handleUpdateMember} onTrashMember={handleTrashMember} onUpdateActivityMembers={handleUpdateActivityMembers} onCopyMembers={handleCopyMembers} />}
+                      {activeTab === 'members' && sessionMode === 'auth' && currentRole === 'Admin' && activeOrgId && getSupabaseClient(supabaseConfig) && <AccessPanel client={getSupabaseClient(supabaseConfig)!} organizationId={activeOrgId} />}
+              {activeTab === 'members' && <MembersView organizationId={activeOrgId} members={orgMembers} tasks={workspace.tasks} activeActivity={currentActivity} activities={orgActivities} canManageWork={canManage} onAddMember={handleAddMember} onBulkAddMembers={handleBulkAddMembers} onUpdateMember={handleUpdateMember} onTrashMember={handleTrashMember} onUpdateActivityMembers={handleUpdateActivityMembers} onCopyMembers={handleCopyMembers} />}
                       {activeTab === 'history' && <HistoryView logs={workspace.logs.filter((l) => l.organizationId === activeOrgId)} />}
                       {activeTab === 'trash' && (
                         <TrashView

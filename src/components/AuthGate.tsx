@@ -104,7 +104,7 @@ export function AuthGate({ supabaseConfig, onEnterDemo, onAuthenticated }: AuthG
         if (regErr) { setErrorInfo(friendlyAuthError(regErr.message)); return; }
         setMessage('Pendaftaran berhasil. Periksa kotak masuk (atau Spam) untuk tautan verifikasi email Anda.');
       } else {
-        const { error: resetErr } = await client.auth.resetPasswordForEmail(cleanEmail);
+        const { error: resetErr } = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo: window.location.origin + import.meta.env.BASE_URL });
         if (resetErr) { setErrorInfo(friendlyAuthError(resetErr.message)); return; }
         setMessage('Tautan reset kata sandi telah dikirim. Periksa email Anda dalam beberapa menit.');
       }
