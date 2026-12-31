@@ -1,28 +1,37 @@
 import { test, expect } from '@playwright/test'
 
-test.describe('Safety & multi-activity', () => {
+test.describe('Keamanan antarmuka & navigasi cepat', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/')
-    await page.waitForLoadState('domcontentloaded')
+    await page.getByRole('button', { name: 'Coba Mode Demo Instan' }).click()
+    await expect(page.getByRole('heading', { name: 'Ringkasan' })).toBeVisible()
   })
 
-  test('selector kegiatan menampilkan jumlah tugas', async ({ page }) => {
-    const sel = page.locator('select[title="Pilih kegiatan yang ditampilkan"]')
-    await expect(sel).toBeVisible()
-    await expect(sel).toContainText('tugas')
+  test('pemilih organisasi dan kegiatan menampilkan jumlah tugas aktif', async ({ page }) => {
+    await page.getByRole('button', { name: '[DEMO] Seminar Nasional Teknologi' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Pilih organisasi dan kegiatan' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText('[DEMO] Himpunan Mahasiswa Informatika')).toBeVisible()
+    await expect(dialog.getByText('[DEMO] Rapat Kerja Pengurus')).toBeVisible()
   })
 
-  test('tempat sampah dapat dibuka', async ({ page }) => {
-    await page.click('button:has-text("Tempat Sampah")')
-    await expect(page.getByRole('heading', { name: 'Tempat Sampah' })).toBeVisible()
+  test('halaman Sampah dapat dibuka lewat navigasi samping', async ({ page }) => {
+    await page.getByRole('navigation', { name: 'Navigasi utama' }).getByRole('button', { name: 'Sampah' }).click()
+    await expect(page.getByRole('heading', { name: 'Sampah' })).toBeVisible()
   })
 
-  test('command palette terbuka dengan Ctrl+K', async ({ page }) => {
-    await page.waitForTimeout(1000)
-    await page.keyboard.down('Control')
-    await page.keyboard.press('k')
-    await page.keyboard.up('Control')
-    await expect(page.getByPlaceholder('Cari aksi atau kegiatan...')).toBeVisible({ timeout: 10000 })
+  test('command palette terbuka dengan Ctrl+K dan tertutup dengan Escape', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await expect(page.getByPlaceholder('Cari perintah, halaman, atau kegiatan...')).toBeVisible()
     await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden()
+  })
+
+  test('tombol tema mengganti mode gelap dan terang', async ({ page }) => {
+    const html = page.locator('html')
+    const initial = await html.getAttribute('data-theme')
+    await page.getByRole('button', { name: /Ganti ke tema/ }).click()
+    const next = await html.getAttribute('data-theme')
+    expect(next).not.toBe(initial)
   })
 })

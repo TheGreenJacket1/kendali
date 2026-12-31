@@ -10,6 +10,8 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+test-results
+playwright-report
 *.local
 
 # Environment / secrets (never commit)
@@ -27,3 +29,25 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# AI agent files
+prd.md
+PRD.md
+design.md
+DESIGN.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.cursor/
+.codex/
+.gemini/
+.windsurf/
+.kiro/
+.agents/
+.cursorrules
+.windsurfrules
+.github/copilot-instructions.md
+playwright.tmp.config.ts
+*.tmp.spec.ts
+

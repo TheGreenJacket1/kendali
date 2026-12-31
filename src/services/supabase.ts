@@ -1,96 +1,46 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseConfig } from './storage';
 
-export interface SupabaseConfig {
-  url: string
-  anonKey: string
+let cachedClient: SupabaseClient | null = null;
+let cachedKey = '';
+
+export function getSupabaseClient(config: SupabaseConfig): SupabaseClient | null {
+  if (!config.url || !config.anonKey) return null;
+  if (!config.url.startsWith('https://')) return null;
+
+  const key = `${config.url}::${config.anonKey}`;
+  if (cachedClient && cachedKey === key) return cachedClient;
+
+  cachedClient = createClient(config.url, config.anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+  cachedKey = key;
+  return cachedClient;
 }
 
-const STORAGE_KEY_CONFIG = 'org_task_supabase_config'
+export async function testSupabaseConnection(
+  config: SupabaseConfig,
+): Promise<{ ok: boolean; message: string }> {
+  if (!config.url.startsWith('https://')) {
+    return { ok: false, message: 'Project URL harus diawali https://.' };
+  }
+  if (!config.anonKey.trim()) {
+    return { ok: false, message: 'Anon public API key wajib diisi.' };
+  }
 
-export function getStoredSupabaseConfig(): SupabaseConfig | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_CONFIG)
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (parsed.url && parsed.anonKey) {
-        return parsed
-      }
+    const client = getSupabaseClient(config);
+    if (!client) return { ok: false, message: 'Klien Supabase tidak dapat dibuat.' };
+    const { error } = await client.auth.getSession();
+    if (error) {
+      return { ok: false, message: 'Gagal terhubung ke layanan autentikasi Supabase.' };
     }
-  } catch (e) {
-    console.error('Gagal membaca konfigurasi Supabase dari storage:', e)
-  }
-
-  // Fallback to import.meta.env
-  const envUrl = import.meta.env.VITE_SUPABASE_URL
-  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-
-  if (envUrl && envKey && envUrl.startsWith('http')) {
-    return { url: envUrl, anonKey: envKey }
-  }
-
-  return null
-}
-
-export function saveSupabaseConfig(config: SupabaseConfig | null): void {
-  if (!config) {
-    localStorage.removeItem(STORAGE_KEY_CONFIG)
-  } else {
-    localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(config))
-  }
-}
-
-let cachedClient: SupabaseClient | null = null
-let currentConfigString = ''
-
-export function isMissingRelation(err: any): boolean {
-  if (!err) return false
-  const code = String(err.code || '')
-  const msg = String(err.message || '')
-  return (
-    code === 'PGRST205' ||
-    code === '42P01' ||
-    msg.includes('does not exist') ||
-    msg.includes('not found in schema cache') ||
-    msg.includes('relation') && msg.includes('does not exist')
-  )
-}
-
-export function isMissingColumn(err: any): boolean {
-  if (!err) return false
-  const code = String(err.code || '')
-  const msg = String(err.message || '')
-  return code === '42703' || (msg.includes('column') && msg.includes('does not exist'))
-}
-
-export function getSupabaseClient(): SupabaseClient | null {
-  const config = getStoredSupabaseConfig()
-  if (!config) {
-    cachedClient = null
-    currentConfigString = ''
-    return null
-  }
-
-  const configStr = `${config.url}::${config.anonKey}`
-  if (cachedClient && currentConfigString === configStr) {
-    return cachedClient
-  }
-
-  try {
-    cachedClient = createClient(config.url, config.anonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-      realtime: {
-        params: {
-          eventsPerSecond: 10,
-        },
-      },
-    })
-    currentConfigString = configStr
-    return cachedClient
-  } catch (err) {
-    console.error('Gagal inisialisasi Supabase client:', err)
-    return null
+    return { ok: true, message: 'Koneksi Supabase siap digunakan.' };
+  } catch {
+    return { ok: false, message: 'Tidak dapat menjangkau server Supabase. Periksa URL dan koneksi.' };
   }
 }

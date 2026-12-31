@@ -1,921 +1,767 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  LayoutDashboard,
-  CheckSquare,
-  Calendar,
-  Users,
-  History,
-  AlertCircle,
-  Sparkles,
-  RefreshCw,
-  Plus,
-  Trash2,
-} from 'lucide-react'
+  Building2, CalendarRange, CheckSquare, ChevronDown, Command, History, LayoutDashboard,
+  Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Share2, Sun, Trash2, Users, X,
+} from 'lucide-react';
+import { ActivitiesView } from './components/ActivitiesView';
+import { AuthGate } from './components/AuthGate';
+import { AmbientBackground } from './components/AmbientBackground';
+import { BrandLogo } from './components/BrandLogo';
+import { CommandPalette } from './components/CommandPalette';
+import { DashboardView } from './components/DashboardView';
+import { HistoryView } from './components/HistoryView';
+import { MembersView } from './components/MembersView';
 import {
-  Organization,
-  Member,
-  Activity,
-  Task,
-  ActivityLog,
-  SyncStatus,
-} from './types'
-import { storageService } from './services/storage'
-import { getDeadlineAlert } from './utils/date'
+  BottomSheet, FloatingActionMenu, PullToRefresh, ScrambleText, SkeletonDashboard, SwipeableToast,
+} from './components/MotionPrimitives';
+import { AddOrgModal, OrgSwitcher } from './components/OrgSwitcherModal';
+import { SettingsView } from './components/SettingsView';
+import { ShareModal } from './components/ShareModal';
+import { SharedActivityView } from './components/SharedActivityView';
+import { TaskModal } from './components/TaskModal';
+import { TasksView } from './components/TasksView';
+import { TrashView } from './components/TrashView';
+import {
+  deleteOrganizationRemote, fetchUserOrgRoles, fetchWorkspaceFromSupabase, insertLogRemote, insertOrganizationRemote,
+  purgeActivityRemote, purgeMemberRemote, purgeTaskRemote,
+  syncActivityMembersRemote, upsertActivityRemote, upsertMemberRemote, upsertTaskRemote,
+} from './services/repository';
+import {
+  clearDemoWorkspace, exportWorkspaceJSON, loadDemoWorkspace, loadSupabaseConfig,
+  loadThemeMode, parseWorkspaceJSON, saveDemoWorkspace, saveSupabaseConfig, saveThemeMode,
+  type SupabaseConfig,
+} from './services/storage';
+import { getSupabaseClient } from './services/supabase';
+import type { Activity, AppTab, Member, Organization, OrgRole, Task, TaskStatus, ThemeMode, WorkspaceData } from './types/domain';
+import { getDeadlineAlert, isActionableDeadline } from './utils/deadline';
+import { suggestOrgCode, validateOrgFields } from './utils/errors';
+import type { CsvTaskPreviewRow } from './utils/formHelpers';
+import { animateViewTransition } from './utils/motion';
+import { canManageWork, resolveCurrentRole } from './utils/permissions';
+import { revertById } from './utils/rollback';
 
-// Components
-import { Navbar } from './components/Navbar'
-import { DashboardView } from './components/DashboardView'
-import { TaskListView } from './components/TaskListView'
-import { ActivityManagementModal } from './components/ActivityManagementModal'
-import { MemberManagementModal } from './components/MemberManagementModal'
-import { OrganizationModal } from './components/OrganizationModal'
-import { TaskModal } from './components/TaskModal'
-import { TaskDetailModal } from './components/TaskDetailModal'
-import { NotificationModal } from './components/NotificationModal'
-import { SettingsModal } from './components/SettingsModal'
-import { ConfirmModal } from './components/ConfirmModal'
-import { ActivityLogView } from './components/ActivityLogView'
-import { TrashModal } from './components/TrashModal'
-import { ActivitySelector } from './components/ActivitySelector'
-import { BottomNav } from './components/BottomNav'
-import { CommandPalette } from './components/CommandPalette'
-import { QuickAddTaskModal } from './components/QuickAddTaskModal'
-
-type TabType = 'dashboard' | 'tasks' | 'activities' | 'members' | 'logs'
-
-export function App() {
-  const [activeTab, setActiveTab] = useState<TabType>('dashboard')
-
-  // Core Data States
-  const [organizations, setOrganizations] = useState<Organization[]>([])
-  const [currentOrgId, setCurrentOrgId] = useState<string>('')
-  const [members, setMembers] = useState<Member[]>([])
-  const [activities, setActivities] = useState<Activity[]>([])
-  const [selectedActivity, setSelectedActivity] = useState<Activity | null>(null)
-  const [tasks, setTasks] = useState<Task[]>([])
-  const [activityTaskCounts, setActivityTaskCounts] = useState<Record<string, number>>({})
-  const [logs, setLogs] = useState<ActivityLog[]>([])
-  const [deletedTasks, setDeletedTasks] = useState<Task[]>([])
-  const [deletedActivities, setDeletedActivities] = useState<Activity[]>([])
-  const [deletedMembers, setDeletedMembers] = useState<Member[]>([])
-  const [deletedLogs, setDeletedLogs] = useState<ActivityLog[]>([])
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>({
-    mode: 'demo',
-    isConnected: false,
-    isSyncing: false,
-    lastSyncAt: null,
-  })
-
-  // Modals state
-  const [isTaskModalOpen, setIsTaskModalOpen] = useState(false)
-  const [taskToEdit, setTaskToEdit] = useState<Task | null>(null)
-
-  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false)
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null)
-
-  const [isActivityModalOpen, setIsActivityModalOpen] = useState(false)
-  const [isMemberModalOpen, setIsMemberModalOpen] = useState(false)
-  const [isOrgModalOpen, setIsOrgModalOpen] = useState(false)
-  const [isNotificationOpen, setIsNotificationOpen] = useState(false)
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
-  const [isTrashOpen, setIsTrashOpen] = useState(false)
-  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false)
-  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
-
-  // Confirm delete modal state
-  const [confirmConfig, setConfirmConfig] = useState<{
-    isOpen: boolean
-    title: string
-    message: string
-    impactSummary?: string[]
-    requireTypedText?: string
-    action: () => void
-  }>({
-    isOpen: false,
-    title: '',
-    message: '',
-    action: () => {},
-  })
-
-  // Toast feedback
-  const [toastMessage, setToastMessage] = useState<{
-    text: string
-    type: 'success' | 'error' | 'info'
-    action?: { label: string; onClick: () => void }
-    duration?: number
-  } | null>(null)
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const showToast = (
-    text: string,
-    type: 'success' | 'error' | 'info' = 'success',
-    options?: { action?: { label: string; onClick: () => void }; duration?: number }
-  ) => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current)
-    }
-    const duration = options?.duration ?? (options?.action ? 8000 : 3500)
-    setToastMessage({ text, type, action: options?.action, duration })
-    toastTimerRef.current = setTimeout(() => {
-      setToastMessage(null)
-      toastTimerRef.current = null
-    }, duration)
-  }
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-    }
-  }, [])
-
-  // Load state from StorageService
-  const refreshData = useCallback(() => {
-    const orgs = storageService.getOrganizations()
-    setOrganizations(orgs)
-
-    const curId = storageService.getCurrentOrgId()
-    setCurrentOrgId(curId)
-
-    if (curId) {
-      const acts = storageService.getActivities(curId)
-      setActivities(acts)
-      const sel = storageService.getSelectedActivity(curId)
-      setSelectedActivity(sel)
-      // Persist fallback selection if nothing stored yet.
-      if (!storageService.getSelectedActivityId(curId) && sel) {
-        storageService.setSelectedActivityId(curId, sel.id)
-      }
-      const orgTasks = storageService.getTasks(curId, undefined, true, { includeTasksOfDeletedActivities: false })
-      const counts: Record<string, number> = {}
-      for (const t of orgTasks) {
-        counts[t.activity_id] = (counts[t.activity_id] ?? 0) + 1
-      }
-      setActivityTaskCounts(counts)
-      setMembers(sel ? storageService.getActivityMembers(sel.id) : storageService.getMembers(curId))
-      setTasks(storageService.getTasks(curId, sel?.id, true))
-      setLogs(storageService.getActivityLogs(curId, 100))
-      setDeletedTasks(storageService.getDeletedTasks(curId))
-      setDeletedActivities(storageService.getDeletedActivities(curId))
-      setDeletedMembers(storageService.getDeletedMembers(curId))
-      setDeletedLogs(storageService.getDeletedLogs(curId, 200))
-    } else {
-      setMembers([])
-      setActivities([])
-      setSelectedActivity(null)
-      setTasks([])
-      setLogs([])
-      setActivityTaskCounts({})
-      setDeletedTasks([])
-      setDeletedActivities([])
-      setDeletedMembers([])
-      setDeletedLogs([])
-    }
-  }, [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setIsCommandPaletteOpen(true)
-        return
-      }
-      const target = e.target as HTMLElement | null
-      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      if (!typing && (e.key === 'n' || e.key === 'N')) {
-        e.preventDefault()
-        setIsQuickAddOpen(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  useEffect(() => {
-    refreshData()
-
-    const unsubData = storageService.onDataChange(() => {
-      refreshData()
-    })
-
-    const unsubSync = storageService.onSyncStatusChange((st) => {
-      setSyncStatus(st)
-    })
-
-    return () => {
-      unsubData()
-      unsubSync()
-    }
-  }, [refreshData])
-
-  const currentOrg = organizations.find((o) => o.id === currentOrgId) || null
-  // activeActivity concept replaced by selectedActivity (Phase 2)
-
-  // Calculate unread notification count
-  const notificationCount = tasks.filter((t) => {
-    if (t.is_archived || t.status === 'Selesai') return false
-    const alert = getDeadlineAlert(t.deadline, t.status)
-    const isUrgentDate =
-      alert?.type === 'OVERDUE' ||
-      alert?.type === 'TODAY' ||
-      alert?.type === 'H-1' ||
-      alert?.type === 'H-3' ||
-      alert?.type === 'H-7'
-    const isRevision = t.status === 'Revisi' || t.review_status === 'Perlu revisi'
-    return isUrgentDate || isRevision
-  }).length
-
-  // Handlers
-  const handleSelectOrg = (id: string) => {
-    storageService.setCurrentOrgId(id)
-    refreshData()
-    showToast('Beralih ke organisasi terpilih.', 'info')
-  }
-
-  const handleSelectActivity = (id: string) => {
-    if (!currentOrgId) return
-    storageService.setSelectedActivityId(currentOrgId, id)
-    refreshData()
-    const act = storageService.getActivities(currentOrgId).find((a) => a.id === id)
-    showToast(`Menampilkan kegiatan "${act?.name ?? ''}".`, 'info')
-  }
-
-  const handleOpenOrgModal = () => setIsOrgModalOpen(true)
-
-  const handleOpenActivityModal = () => {
-    if (!currentOrg) {
-      setIsOrgModalOpen(true)
-      showToast('Buat atau pilih organisasi terlebih dahulu sebelum menambah kegiatan.', 'info')
-      return
-    }
-    setIsActivityModalOpen(true)
-  }
-
-  const handleOpenMemberModal = () => {
-    if (!currentOrg) {
-      setIsOrgModalOpen(true)
-      showToast('Buat atau pilih organisasi terlebih dahulu sebelum menambah anggota.', 'info')
-      return
-    }
-    setIsMemberModalOpen(true)
-  }
-
-  const handleOpenCreateTask = () => {
-    if (!currentOrg) {
-      setIsOrgModalOpen(true)
-      showToast('Buat atau pilih organisasi terlebih dahulu sebelum menambah tugas.', 'info')
-      return
-    }
-    if (!selectedActivity) {
-      setIsActivityModalOpen(true)
-      showToast('Buat atau aktifkan kegiatan terlebih dahulu untuk menambah tugas.', 'info')
-      return
-    }
-    setTaskToEdit(null)
-    setIsTaskModalOpen(true)
-  }
-
-  const handleSaveTask = async (taskData: Partial<Task>) => {
-    if (taskToEdit) {
-      await storageService.updateTask(taskToEdit.id, taskData)
-      showToast('Tugas berhasil diperbarui!')
-    } else {
-      await storageService.createTask(taskData as any)
-      showToast('Tugas baru berhasil dibuat!')
-    }
-    refreshData()
-  }
-
-  const handleQuickStatusChange = async (
-    taskId: string,
-    status: Task['status'],
-    revisionNotes?: string
-  ) => {
-    await storageService.updateTask(taskId, {
-      status,
-      revision_notes: revisionNotes,
-      review_status: status === 'Selesai' ? 'Disetujui' : status === 'Revisi' ? 'Perlu revisi' : undefined,
-    })
-    refreshData()
-    if (selectedTask && selectedTask.id === taskId) {
-      const updated = storageService.getTasks(currentOrgId, undefined, true).find((t) => t.id === taskId)
-      if (updated) setSelectedTask(updated)
-    }
-    showToast(`Status tugas diubah menjadi "${status}".`)
-  }
-
-  const handleArchiveTask = async (taskId: string) => {
-    await storageService.archiveTask(taskId)
-    refreshData()
-    if (selectedTask?.id === taskId) setIsDetailModalOpen(false)
-    showToast('Tugas berhasil diarsipkan.')
-  }
-
-  const handleUnarchiveTask = async (taskId: string) => {
-    await storageService.unarchiveTask(taskId)
-    refreshData()
-    if (selectedTask?.id === taskId) setIsDetailModalOpen(false)
-    showToast('Tugas berhasil dikembalikan dari arsip.')
-  }
-
-  const handleDeleteTask = (taskId: string) => {
-    const task = storageService.getTasks(currentOrgId, undefined, true, { includeDeleted: true }).find((t) => t.id === taskId)
-    setConfirmConfig({
-      isOpen: true,
-      title: 'Pindahkan Tugas ke Tempat Sampah',
-      message: 'Tugas akan dipindahkan ke Tempat Sampah. Anda dapat memulihkannya nanti.',
-      impactSummary: task ? [`Tugas: ${task.title}`] : undefined,
-      action: async () => {
-        await storageService.softDeleteTask(taskId)
-        refreshData()
-        setIsDetailModalOpen(false)
-        setConfirmConfig((prev) => ({ ...prev, isOpen: false }))
-        showToast('Tugas dipindahkan ke Tempat Sampah.', 'info', {
-          action: {
-            label: 'Urungkan',
-            onClick: async () => {
-              await storageService.restoreTask(taskId)
-              refreshData()
-              showToast('Penghapusan dibatalkan.')
-            },
-          },
-        })
-      },
-    })
-  }
-
-  const handleRestoreTask = async (taskId: string) => {
-    await storageService.restoreTask(taskId)
-    refreshData()
-    showToast('Tugas dipulihkan.')
-  }
-  const handlePermanentDeleteTask = async (taskId: string) => {
-    await storageService.permanentlyDeleteTask(taskId)
-    refreshData()
-    showToast('Tugas dihapus permanen.')
-  }
-  const handleRestoreActivity = async (activityId: string) => {
-    await storageService.restoreActivity(currentOrgId, activityId)
-    refreshData()
-    showToast('Kegiatan dipulihkan.')
-  }
-  const handlePermanentDeleteActivity = async (activityId: string) => {
-    await storageService.permanentlyDeleteActivity(currentOrgId, activityId)
-    refreshData()
-    showToast('Kegiatan dihapus permanen.')
-  }
-  const handleRestoreMember = async (memberId: string) => {
-    await storageService.restoreMember(memberId)
-    refreshData()
-    showToast('Anggota dipulihkan.')
-  }
-  const handlePermanentDeleteMember = async (memberId: string) => {
-    await storageService.permanentlyDeleteMember(memberId)
-    refreshData()
-    showToast('Anggota dihapus permanen.')
-  }
-  const handleRestoreLog = async (logId: string) => {
-    await storageService.restoreLog(logId)
-    refreshData()
-    showToast('Riwayat dipulihkan.')
-  }
-  const handlePermanentDeleteLog = async (logId: string) => {
-    await storageService.permanentlyDeleteLog(logId)
-    refreshData()
-    showToast('Riwayat dihapus permanen.')
-  }
-
-  const handleExportData = () => {
-    const jsonStr = storageService.exportAllData()
-    const blob = new Blob([jsonStr], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `backup-orgtask-${new Date().toISOString().slice(0, 10)}.json`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-    showToast('File cadangan JSON berhasil diunduh.')
-  }
-
-  const handleImportData = async (file: File) => {
-    const reader = new FileReader()
-    reader.onload = (e) => {
-      const content = e.target?.result as string
-      if (content) {
-        const result = storageService.importAllData(content)
-        if (result.success) {
-          refreshData()
-          showToast(result.message)
-        } else {
-          showToast(result.message, 'error')
-        }
-      }
-    }
-    reader.readAsText(file)
-  }
-
-  return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
-      {/* Top Navbar */}
-      <Navbar
-        organizations={organizations}
-        currentOrg={currentOrg}
-        activeActivity={selectedActivity}
-        syncStatus={syncStatus}
-        notificationCount={notificationCount}
-        onSelectOrg={handleSelectOrg}
-        onOpenOrgModal={handleOpenOrgModal}
-        onOpenActivityModal={handleOpenActivityModal}
-        onOpenNotifications={() => setIsNotificationOpen(true)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenCreateTask={handleOpenCreateTask}
-      />
-
-      {/* Demo Mode Notice Banner if viewing demo organization */}
-      {currentOrg?.name.includes('[DEMO]') && (
-        <div className="bg-amber-500 text-slate-900 px-4 py-2 text-xs font-semibold flex items-center justify-between border-b border-amber-600">
-          <div className="flex items-center gap-2 max-w-5xl mx-auto w-full">
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>
-              Anda sedang melihat <strong>Data Demo</strong>. Anda dapat mencoba seluruh fitur, atau
-              membuat organisasi baru dan menghapus data demo melalui menu Pengaturan.
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Activity selector sub-header */}
-      {currentOrg && (
-        <div className="sticky top-16 z-30 bg-white border-b border-slate-200 shadow-sm">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-3">
-            <ActivitySelector
-              activities={activities}
-              selectedActivityId={selectedActivity?.id || ''}
-              taskCounts={activityTaskCounts}
-              onSelect={handleSelectActivity}
-              onManage={handleOpenActivityModal}
-            />
-            <span className="text-xs text-slate-500 hidden sm:inline">
-              {selectedActivity ? `${selectedActivity.name} dipilih` : 'Belum ada kegiatan terpilih'}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-6">
-        {/* Navigation Tabs Bar */}
-        <div className="flex items-center gap-1.5 sm:gap-2 mb-6 overflow-x-auto pb-1 border-b border-slate-200">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
-              activeTab === 'dashboard'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4" />
-            Dashboard Ringkasan
-          </button>
-
-          <button
-            onClick={() => setActiveTab('tasks')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
-              activeTab === 'tasks'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-            }`}
-          >
-            <CheckSquare className="w-4 h-4" />
-            Daftar Tugas ({tasks.filter((t) => !t.is_archived).length})
-          </button>
-
-          <button
-            onClick={handleOpenActivityModal}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition whitespace-nowrap"
-          >
-            <Calendar className="w-4 h-4" />
-            Kelola Kegiatan ({activities.length})
-          </button>
-
-          <button
-            onClick={handleOpenMemberModal}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition whitespace-nowrap"
-          >
-            <Users className="w-4 h-4" />
-            Anggota & PIC ({members.length})
-          </button>
-
-          <button
-            onClick={() => setActiveTab('logs')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
-              activeTab === 'logs'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-            }`}
-          >
-            <History className="w-4 h-4" />
-            Riwayat Aktivitas ({logs.length})
-          </button>
-
-          <button
-            onClick={() => setIsTrashOpen(true)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition whitespace-nowrap"
-          >
-            <Trash2 className="w-4 h-4" />
-            Tempat Sampah ({deletedTasks.length + deletedActivities.length + deletedMembers.length + deletedLogs.length})
-          </button>
-        </div>
-
-        {/* Tab Content Rendering */}
-        {activeTab === 'dashboard' && (
-          <DashboardView
-            tasks={tasks}
-            members={members}
-            activeActivity={selectedActivity}
-            hasOrganization={!!currentOrg}
-            onSelectTask={(task) => {
-              setSelectedTask(task)
-              setIsDetailModalOpen(true)
-            }}
-            onNavigateToTasks={() => setActiveTab('tasks')}
-            onOpenActivityModal={handleOpenActivityModal}
-            onOpenOrgModal={handleOpenOrgModal}
-          />
-        )}
-
-        {activeTab === 'tasks' && (
-          <TaskListView
-            tasks={tasks}
-            members={members}
-            onSelectTask={(task) => {
-              setSelectedTask(task)
-              setIsDetailModalOpen(true)
-            }}
-            onEditTask={(task) => {
-              setTaskToEdit(task)
-              setIsTaskModalOpen(true)
-            }}
-            onArchiveTask={handleArchiveTask}
-            onUnarchiveTask={handleUnarchiveTask}
-            onDeleteTask={handleDeleteTask}
-            onOpenCreateTask={handleOpenCreateTask}
-            onBulkArchive={async (ids) => {
-              for (const id of ids) await storageService.archiveTask(id)
-              refreshData()
-              showToast(`${ids.length} tugas diarsipkan.`)
-            }}
-            onBulkDelete={async (ids) => {
-              for (const id of ids) await storageService.softDeleteTask(id)
-              refreshData()
-              showToast(`${ids.length} tugas dipindah ke tempat sampah.`)
-            }}
-            onReorderTasks={(orderedIds) => {
-              if (!selectedActivity) return
-              storageService.reorderTasks(selectedActivity.id, orderedIds)
-              refreshData()
-              showToast('Urutan tugas diperbarui.')
-            }}
-          />
-        )}
-
-        {activeTab === 'logs' && (
-          <ActivityLogView
-            logs={logs}
-            onArchiveLog={async (id) => { await storageService.archiveLog(id); refreshData(); showToast('Riwayat diarsipkan.') }}
-            onUnarchiveLog={async (id) => { await storageService.unarchiveLog(id); refreshData(); showToast('Arsip riwayat dibuka.') }}
-            onDeleteLog={async (id) => { await storageService.softDeleteLog(id); refreshData(); showToast('Riwayat dipindah ke tempat sampah.') }}
-            onPermanentDeleteLog={async (id) => { await storageService.permanentlyDeleteLog(id); refreshData(); showToast('Riwayat dihapus permanen.') }}
-          />
-        )}
-      </main>
-
-      {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-6 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>Aplikasi Monitoring Tugas Organisasi • Biaya Operasional Rp0 (GitHub Pages & Supabase)</span>
-          <span className="text-slate-400">Zona Waktu: Asia/Jakarta (WIB)</span>
-        </div>
-      </footer>
-
-      {/* Quick Add Task (Expert Mode) */}
-      <QuickAddTaskModal
-        isOpen={isQuickAddOpen}
-        activityId={selectedActivity?.id || ''}
-        organizationId={currentOrgId}
-        members={members}
-        onClose={() => setIsQuickAddOpen(false)}
-        onSave={handleSaveTask}
-      />
-
-      {/* Command Palette (Expert Mode) */}
-      <CommandPalette
-        isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
-        commands={[
-          { id: 'new-task', label: 'Tugas baru', hint: 'N', run: handleOpenCreateTask },
-          { id: 'switch-activity', label: 'Kelola / ganti kegiatan', run: handleOpenActivityModal },
-          { id: 'org', label: 'Kelola organisasi', run: handleOpenOrgModal },
-          { id: 'members', label: 'Kelola anggota', run: handleOpenMemberModal },
-          { id: 'trash', label: 'Buka tempat sampah', run: () => setIsTrashOpen(true) },
-          { id: 'export', label: 'Ekspor cadangan JSON', run: handleExportData },
-          { id: 'dashboard', label: 'Tab Dashboard', run: () => setActiveTab('dashboard') },
-          { id: 'tasks', label: 'Tab Daftar Tugas', run: () => setActiveTab('tasks') },
-          { id: 'logs', label: 'Tab Riwayat', run: () => setActiveTab('logs') },
-          ...activities
-            .filter((a) => !a.is_archived && !a.deleted_at)
-            .map((a) => ({
-              id: `act-${a.id}`,
-              label: `Tampilkan kegiatan: ${a.name}`,
-              run: () => handleSelectActivity(a.id),
-            })),
-        ]}
-      />
-
-      {/* Bottom Nav (mobile) */}
-      <BottomNav
-        activeTab={activeTab === 'activities' || activeTab === 'members' ? 'dashboard' : (activeTab as 'dashboard' | 'tasks' | 'logs')}
-        onNavigate={setActiveTab}
-        onOpenActivities={handleOpenActivityModal}
-        onOpenMembers={handleOpenMemberModal}
-        onOpenTrash={() => setIsTrashOpen(true)}
-      />
-
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-xl flex items-center gap-2 text-xs font-semibold animate-slide-up">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              toastMessage.type === 'error'
-                ? 'bg-red-400'
-                : toastMessage.type === 'info'
-                ? 'bg-blue-400'
-                : 'bg-emerald-400'
-            }`}
-          />
-          {toastMessage.text}
-          {toastMessage.action && (
-            <button
-              onClick={() => {
-                toastMessage.action!.onClick()
-                if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
-                setToastMessage(null)
-              }}
-              className="ml-2 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white font-bold"
-            >
-              {toastMessage.action.label}
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* MODALS */}
-      {/* Task Create / Edit Modal */}
-      <TaskModal
-        isOpen={isTaskModalOpen}
-        taskToEdit={taskToEdit}
-        activityId={selectedActivity?.id || ''}
-        organizationId={currentOrgId}
-        members={members}
-        onClose={() => {
-          setIsTaskModalOpen(false)
-          setTaskToEdit(null)
-        }}
-        onSave={handleSaveTask}
-      />
-
-      {/* Task Detail Modal */}
-      <TaskDetailModal
-        isOpen={isDetailModalOpen}
-        task={selectedTask}
-        members={members}
-        onClose={() => {
-          setIsDetailModalOpen(false)
-          setSelectedTask(null)
-        }}
-        onEdit={(task) => {
-          setIsDetailModalOpen(false)
-          setTaskToEdit(task)
-          setIsTaskModalOpen(true)
-        }}
-        onArchive={handleArchiveTask}
-        onUnarchive={handleUnarchiveTask}
-        onDelete={handleDeleteTask}
-        onQuickStatusChange={handleQuickStatusChange}
-        onDuplicate={async (dup) => {
-          try {
-            await storageService.createTask(dup as any)
-            refreshData()
-            showToast('Salinan tugas dibuat.')
-          } catch (e: any) {
-            showToast(e?.message || 'Gagal membuat salinan tugas.', 'error')
-          }
-        }}
-      />
-
-      {/* Activity Management Modal */}
-      <ActivityManagementModal
-        isOpen={isActivityModalOpen}
-        organizationId={currentOrgId}
-        activities={activities}
-        onClose={() => setIsActivityModalOpen(false)}
-        onCreateActivity={async (data) => {
-          await storageService.createActivity(data)
-          refreshData()
-          showToast('Kegiatan baru berhasil dibuat!')
-        }}
-        onUpdateActivity={async (id, patch) => {
-          await storageService.updateActivity(currentOrgId, id, patch)
-          refreshData()
-          showToast('Kegiatan berhasil diperbarui.')
-        }}
-        onSetActiveActivity={async (id) => {
-          await storageService.setActiveActivity(currentOrgId, id)
-          refreshData()
-          showToast('Kegiatan aktif telah diperbarui.')
-        }}
-        onArchiveActivity={async (id) => {
-          await storageService.archiveActivity(currentOrgId, id)
-          refreshData()
-          showToast('Kegiatan berhasil diarsipkan.')
-        }}
-        onUnarchiveActivity={async (id) => {
-          await storageService.unarchiveActivity(currentOrgId, id)
-          refreshData()
-          showToast('Arsip kegiatan telah dibuka kembali.')
-        }}
-        onDeleteActivity={(id) => {
-          const act = activities.find((a) => a.id === id)
-          const impact = storageService.getActivityImpact(id)
-          setConfirmConfig({
-            isOpen: true,
-            title: 'Pindahkan Kegiatan ke Tempat Sampah',
-            message: `Kegiatan "${act?.name}" akan dipindahkan ke Tempat Sampah.`,
-            impactSummary: [
-              `Tugas: ${impact.tasks}`,
-              `Anggota terdaftar: ${impact.members}`,
-              `Riwayat: ${impact.logs}`,
-            ],
-            requireTypedText: act?.name,
-            action: async () => {
-              await storageService.softDeleteActivity(currentOrgId, id)
-              refreshData()
-              setConfirmConfig((prev) => ({ ...prev, isOpen: false }))
-              showToast('Kegiatan dipindahkan ke Tempat Sampah.')
-            },
-          })
-        }}
-      />
-
-      {/* Member Management Modal */}
-      <MemberManagementModal
-        isOpen={isMemberModalOpen}
-        organizationId={currentOrgId}
-        activityId={selectedActivity?.id}
-        members={members}
-        allMembers={storageService.getMembers(currentOrgId, false, { includeDeleted: false })}
-        onClose={() => setIsMemberModalOpen(false)}
-        onCreateMember={async (data) => {
-          const newMember = await storageService.createMember(data)
-          if (selectedActivity) {
-            storageService.addMemberToActivity(selectedActivity.id, newMember.id)
-          }
-          refreshData()
-          showToast('Anggota baru berhasil ditambahkan!')
-        }}
-        onUpdateMember={async (id, patch) => {
-          await storageService.updateMember(id, patch)
-          refreshData()
-          showToast('Data anggota diperbarui.')
-        }}
-        onDeleteMember={async (id) => {
-          await storageService.deleteMember(id)
-          refreshData()
-          showToast('Anggota berhasil dihapus.')
-        }}
-        onAddMemberToActivity={async (memberId) => {
-          if (!selectedActivity) return
-          storageService.addMemberToActivity(selectedActivity.id, memberId)
-          refreshData()
-          showToast('Anggota ditambahkan ke kegiatan.')
-        }}
-        onRemoveMemberFromActivity={async (memberId) => {
-          if (!selectedActivity) return
-          try {
-            storageService.removeMemberFromActivity(selectedActivity.id, memberId)
-            refreshData()
-            showToast('Anggota dilepas dari kegiatan.')
-          } catch (e: any) {
-            showToast(e?.message || 'Gagal melepas anggota.', 'error')
-          }
-        }}
-      />
-
-      {/* Organization Modal */}
-      <OrganizationModal
-        isOpen={isOrgModalOpen}
-        organizations={organizations}
-        currentOrgId={currentOrgId}
-        onClose={() => setIsOrgModalOpen(false)}
-        onSelectOrg={handleSelectOrg}
-        onCreateOrg={async (data) => {
-          const newOrg = await storageService.createOrganization(data)
-          refreshData()
-          showToast(`Organisasi "${newOrg.name}" berhasil dibuat!`)
-        }}
-        onUpdateOrg={async (id, patch) => {
-          await storageService.updateOrganization(id, patch)
-          refreshData()
-          showToast('Organisasi berhasil diperbarui.')
-        }}
-        onDeleteOrg={async (id) => {
-          await storageService.deleteOrganization(id)
-          refreshData()
-          showToast('Organisasi dihapus.')
-        }}
-      />
-
-      {/* In-App Notifications Modal */}
-      <NotificationModal
-        isOpen={isNotificationOpen}
-        tasks={tasks}
-        members={members}
-        onClose={() => setIsNotificationOpen(false)}
-        onSelectTask={(task) => {
-          setSelectedTask(task)
-          setIsDetailModalOpen(true)
-        }}
-      />
-
-      {/* Settings & Disaster Recovery Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        syncStatus={syncStatus}
-        onClose={() => setIsSettingsOpen(false)}
-        onExportData={handleExportData}
-        onImportData={handleImportData}
-        onLoadDemoData={() => {
-          storageService.loadDemoData()
-          refreshData()
-          showToast('Data demo berhasil dimuat ulang.')
-        }}
-        onClearDemoData={() => {
-          storageService.clearDemoData()
-          refreshData()
-          showToast('Data demo berhasil dibersihkan.')
-        }}
-        onReloadData={async () => {
-          await storageService.initSupabaseSync()
-          refreshData()
-        }}
-        organizationId={currentOrgId}
-        activities={activities}
-        members={members}
-        selectedActivityId={selectedActivity?.id}
-        onImported={(r) => {
-          refreshData()
-          if (r.created > 0) {
-            showToast(`${r.created} tugas berhasil diimpor.${r.failed > 0 ? ` ${r.failed} baris dilewati.` : ''}`)
-          } else if (r.failed > 0) {
-            showToast('Tidak ada tugas yang berhasil diimpor. Periksa format CSV.', 'error')
-          }
-        }}
-      />
-
-      {/* Confirmation Modal */}
-      <ConfirmModal
-        isOpen={confirmConfig.isOpen}
-        title={confirmConfig.title}
-        message={confirmConfig.message}
-        impactSummary={confirmConfig.impactSummary}
-        requireTypedText={confirmConfig.requireTypedText}
-        isDestructive={true}
-        onConfirm={confirmConfig.action}
-        onCancel={() => setConfirmConfig((prev) => ({ ...prev, isOpen: false }))}
-      />
-
-      {/* Trash Modal */}
-      <TrashModal
-        isOpen={isTrashOpen}
-        onClose={() => setIsTrashOpen(false)}
-        deletedTasks={deletedTasks}
-        deletedActivities={deletedActivities}
-        deletedMembers={deletedMembers}
-        deletedLogs={deletedLogs}
-        members={members}
-        activities={activities}
-        onRestoreTask={handleRestoreTask}
-        onRestoreActivity={handleRestoreActivity}
-        onRestoreMember={handleRestoreMember}
-        onRestoreLog={handleRestoreLog}
-        onPermanentDeleteTask={handlePermanentDeleteTask}
-        onPermanentDeleteActivity={handlePermanentDeleteActivity}
-        onPermanentDeleteMember={handlePermanentDeleteMember}
-        onPermanentDeleteLog={handlePermanentDeleteLog}
-      />
-    </div>
-  )
+interface NavItem {
+  id: AppTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
 }
 
-export default App
+const NAV_GROUPS: { key: 'kerja' | 'kelola' | 'sistem'; label: string; items: NavItem[] }[] = [
+  { key: 'kerja', label: 'Kerja', items: [{ id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard }, { id: 'tasks', label: 'Tugas', icon: CheckSquare }] },
+  { key: 'kelola', label: 'Kelola', items: [{ id: 'activities', label: 'Kegiatan', icon: CalendarRange }, { id: 'members', label: 'Anggota', icon: Users }] },
+  { key: 'sistem', label: 'Sistem', items: [{ id: 'history', label: 'Riwayat', icon: History }, { id: 'trash', label: 'Sampah', icon: Trash2 }, { id: 'settings', label: 'Pengaturan', icon: Settings }] },
+];
+
+const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+
+export default function App() {
+  const viewRef = useRef<HTMLDivElement>(null);
+  const syncQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const [theme, setTheme] = useState<ThemeMode>(() => loadThemeMode());
+  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig>(() => loadSupabaseConfig());
+  const [sessionMode, setSessionMode] = useState<'gate' | 'demo' | 'auth'>('gate');
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [userEmail, setUserEmail] = useState('');
+  const [orgRoles, setOrgRoles] = useState<Record<string, OrgRole>>({});
+  const [syncError, setSyncError] = useState('');
+  const [workspace, setWorkspace] = useState<WorkspaceData>(() => loadDemoWorkspace());
+  const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const [taskPresetStatus, setTaskPresetStatus] = useState<'ALL' | TaskStatus>('ALL');
+  const [taskPresetUrgent, setTaskPresetUrgent] = useState(false);
+  const [activeOrgId, setActiveOrgId] = useState<string>(() => workspace.organizations[0]?.id ?? '');
+  const [activeActivityId, setActiveActivityId] = useState<string>(() => workspace.activities.find((a) => !a.deletedAt && !a.isArchived)?.id ?? '');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ kerja: true, kelola: true, sistem: true });
+  const [newOrgName, setNewOrgName] = useState('');
+  const [firstOrgError, setFirstOrgError] = useState('');
+  const [addOrgOpen, setAddOrgOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareToken] = useState<string>(() => new URLSearchParams(window.location.search).get('share')?.trim() ?? '');
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [toast, setToast] = useState<{ label: string; hint?: string; variant?: 'default' | 'error'; actionLabel?: string; onAction?: () => void } | null>(null);
+
+  const showToast = useCallback((next: { label: string; hint?: string; variant?: 'default' | 'error'; actionLabel?: string; onAction?: () => void }) => {
+    setToast(next);
+    window.setTimeout(() => { setToast((curr) => (curr?.label === next.label ? null : curr)); }, 8000);
+  }, []);
+
+  const loadRemoteWorkspace = useCallback(async (cfg: SupabaseConfig, userId?: string) => {
+    const client = getSupabaseClient(cfg);
+    if (!client) return;
+    setSyncError('');
+    setRemoteLoading(true);
+    try {
+      const resolvedUserId = userId ?? (await client.auth.getUser()).data.user?.id ?? '';
+      const [remote, roles] = await Promise.all([
+        fetchWorkspaceFromSupabase(client),
+        resolvedUserId ? fetchUserOrgRoles(client, resolvedUserId) : Promise.resolve({}),
+      ]);
+      setWorkspace(remote);
+      setOrgRoles(roles);
+      setActiveOrgId((curr) => (remote.organizations.some((o) => o.id === curr) ? curr : remote.organizations[0]?.id ?? ''));
+      setActiveActivityId((curr) => (remote.activities.some((a) => a.id === curr && !a.deletedAt && !a.isArchived) ? curr : remote.activities.find((a) => !a.deletedAt && !a.isArchived)?.id ?? ''));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Koneksi ke Supabase terputus.';
+      setSyncError(`Gagal memuat data: ${msg}`);
+      showToast({ label: 'Gagal memuat data', hint: 'Periksa koneksi internet atau konfigurasi Supabase di Pengaturan.', variant: 'error' });
+    } finally {
+      setRemoteLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    let active = true;
+    async function restoreSession() {
+      const client = getSupabaseClient(supabaseConfig);
+      if (!client) { if (active) setCheckingSession(false); return; }
+      try {
+        const { data } = await client.auth.getSession();
+        if (active && data.session?.user) {
+          setUserEmail(data.session.user.email ?? '');
+          setSessionMode('auth');
+          await loadRemoteWorkspace(supabaseConfig, data.session.user.id);
+        }
+      } finally { if (active) setCheckingSession(false); }
+    }
+    restoreSession();
+    return () => { active = false; };
+  }, [supabaseConfig, loadRemoteWorkspace]);
+
+  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); saveThemeMode(theme); }, [theme]);
+  useEffect(() => { if (sessionMode === 'demo') saveDemoWorkspace(workspace); }, [workspace, sessionMode]);
+  useEffect(() => { if (sessionMode !== 'gate') animateViewTransition(viewRef.current); }, [activeTab, sessionMode]);
+
+  useEffect(() => {
+    if (sessionMode === 'gate') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setCmdOpen((v) => !v); }
+      if (e.key === 'Escape') { setMobileMoreOpen(false); setAddOrgOpen(false); }
+      if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement || (e.target instanceof HTMLElement && e.target.isContentEditable))) {
+        e.preventDefault();
+        if (activeActivityId) { setEditingTask(null); setTaskModalOpen(true); } else setActiveTab('activities');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sessionMode, activeActivityId]);
+
+  const syncRemote = useCallback((
+    fn: (client: NonNullable<ReturnType<typeof getSupabaseClient>>) => Promise<void>,
+    onRollback?: () => void,
+  ): Promise<boolean> => {
+    if (sessionMode !== 'auth') return Promise.resolve(true);
+    const run = syncQueueRef.current.then(async () => {
+      const client = getSupabaseClient(supabaseConfig);
+      try {
+        if (!client) throw new Error('Konfigurasi Supabase tidak tersedia.');
+        await fn(client);
+        return true;
+      } catch (err) {
+        onRollback?.();
+        const msg = err instanceof Error ? err.message : 'Gagal menyimpan perubahan ke server.';
+        setSyncError(`Sinkronisasi gagal: ${msg}`);
+        showToast({ label: 'Perubahan belum tersimpan ke server', hint: onRollback ? 'Perubahan dikembalikan ke kondisi sebelumnya.' : 'Cek koneksi internet Anda lalu muat ulang.', variant: 'error' });
+        return false;
+      }
+    });
+    syncQueueRef.current = run;
+    return run;
+  }, [sessionMode, supabaseConfig, showToast]);
+  const currentRole = useMemo(() => resolveCurrentRole(sessionMode, activeOrgId, orgRoles), [sessionMode, activeOrgId, orgRoles]);
+  const canManage = useMemo(() => canManageWork(currentRole), [currentRole]);
+  const orgActivities = useMemo(() => workspace.activities.filter((a) => a.organizationId === activeOrgId), [workspace.activities, activeOrgId]);
+  const selectableActivities = useMemo(() => orgActivities.filter((a) => !a.deletedAt && !a.isArchived), [orgActivities]);
+  const currentActivity = useMemo(() => selectableActivities.find((a) => a.id === activeActivityId) ?? selectableActivities[0] ?? null, [selectableActivities, activeActivityId]);
+  const orgMembers = useMemo(() => workspace.members.filter((m) => m.organizationId === activeOrgId), [workspace.members, activeOrgId]);
+  const currentActivityTasks = useMemo(() => workspace.tasks.filter((t) => t.activityId === currentActivity?.id), [workspace.tasks, currentActivity]);
+  const urgentCount = useMemo(() => currentActivityTasks.filter((t) => !t.deletedAt && !t.isArchived && isActionableDeadline(getDeadlineAlert(t))).length, [currentActivityTasks]);
+  const taskCountByActivity = useMemo(() => {
+    const map: Record<string, number> = {};
+    workspace.tasks.forEach((t) => { if (!t.deletedAt && !t.isArchived) map[t.activityId] = (map[t.activityId] ?? 0) + 1; });
+    return map;
+  }, [workspace.tasks]);
+
+  function rollbackFor(key: 'organizations' | 'activities' | 'members' | 'tasks', ids: string[]) {
+    const before: { id: string }[] = workspace[key];
+    return () => setWorkspace((prev) => ({ ...prev, [key]: revertById<{ id: string }>(prev[key], before, ids) }));
+  }
+
+  function addLog(action: string, details: string, taskId: string | null = null) {
+    const actorName = sessionMode === 'demo' ? '[DEMO] Pengguna Lokal' : userEmail || 'Pengguna';
+    const logEntry = { id: crypto.randomUUID(), organizationId: activeOrgId, activityId: currentActivity?.id ?? null, taskId, actorName, action, details, isArchived: false, deletedAt: null, createdAt: new Date().toISOString() };
+    setWorkspace((prev) => ({ ...prev, logs: [logEntry, ...prev.logs] }));
+    void syncRemote((client) => insertLogRemote(client, logEntry));
+  }
+
+  function handleCreateOrganization(org: Organization) {
+    setWorkspace((prev) => ({ ...prev, organizations: [org, ...prev.organizations] }));
+    if (sessionMode === 'auth') {
+      setOrgRoles((prev) => ({ ...prev, [org.id]: 'Admin' }));
+    }
+    setActiveOrgId(org.id);
+    setActiveActivityId('');
+    setActiveTab('members');
+    void syncRemote((client) => insertOrganizationRemote(client, org), () => {
+      setWorkspace((prev) => ({ ...prev, organizations: prev.organizations.filter((o) => o.id !== org.id) }));
+      setActiveOrgId(activeOrgId);
+      setActiveActivityId(activeActivityId);
+    });
+    showToast({ label: `Organisasi "${org.name}" dibuat`, hint: 'Lanjut tambahkan anggota tim atau PIC terlebih dahulu di halaman Anggota.' });
+  }
+
+  function openNewTask() {
+    if (!currentActivity) { setActiveTab('activities'); return; }
+    setEditingTask(null);
+    setTaskModalOpen(true);
+  }
+
+  function handleDeleteOrganization(org: Organization) {
+    const prevSnapshot = workspace;
+    const prevRoles = orgRoles;
+    const nextOrgs = workspace.organizations.filter((o) => o.id !== org.id);
+    const nextActivities = workspace.activities.filter((a) => a.organizationId !== org.id);
+    const nextMembers = workspace.members.filter((m) => m.organizationId !== org.id);
+    const nextTasks = workspace.tasks.filter((t) => t.organizationId !== org.id);
+    const nextLogs = workspace.logs.filter((l) => l.organizationId !== org.id);
+    const nextOrgId = activeOrgId === org.id ? (nextOrgs[0]?.id ?? '') : activeOrgId;
+    const nextActId = activeOrgId === org.id
+      ? (nextActivities.find((a) => a.organizationId === nextOrgId && !a.deletedAt && !a.isArchived)?.id ?? '')
+      : activeActivityId;
+    setWorkspace({ ...prevSnapshot, organizations: nextOrgs, activities: nextActivities, members: nextMembers, tasks: nextTasks, logs: nextLogs });
+    setOrgRoles((prev) => {
+      const copy = { ...prev };
+      delete copy[org.id];
+      return copy;
+    });
+    setActiveOrgId(nextOrgId);
+    setActiveActivityId(nextActId);
+    void syncRemote(
+      (client) => deleteOrganizationRemote(client, org.id),
+      () => {
+        setWorkspace(prevSnapshot);
+        setOrgRoles(prevRoles);
+        setActiveOrgId(activeOrgId);
+        setActiveActivityId(activeActivityId);
+      },
+    );
+    showToast({ label: `Organisasi "${org.name}" dihapus.` });
+  }
+
+  function handleCreateFirstOrg(e: React.FormEvent) {
+    e.preventDefault();
+    const code = suggestOrgCode(newOrgName);
+    const errs = validateOrgFields(newOrgName, code);
+    if (errs.name) { setFirstOrgError(errs.name); return; }
+    setFirstOrgError('');
+    handleCreateOrganization({ id: crypto.randomUUID(), name: newOrgName.trim(), code, description: '', createdAt: new Date().toISOString() });
+    setNewOrgName('');
+  }
+
+  function handleSaveTask(task: Task, keepOpen: boolean) {
+    const exists = workspace.tasks.some((t) => t.id === task.id);
+    setWorkspace((prev) => ({ ...prev, tasks: exists ? prev.tasks.map((t) => (t.id === task.id ? task : t)) : [task, ...prev.tasks] }));
+    void syncRemote((client) => upsertTaskRemote(client, task), rollbackFor('tasks', [task.id]));
+    addLog(exists ? 'Ubah tugas' : 'Buat tugas', `${task.title} (${task.status}, ${task.progress}%)`, task.id);
+    if (!keepOpen) { setTaskModalOpen(false); setEditingTask(null); }
+  }
+
+  function handleQuickComplete(task: Task) {
+    const prevSnapshot = { ...task };
+    handleSaveTask({ ...task, status: 'Selesai', progress: 100, completedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, false);
+    showToast({
+      label: `"${task.title}" selesai.`,
+      actionLabel: 'Urungkan',
+      onAction: () => {
+        setWorkspace((prev) => ({ ...prev, tasks: prev.tasks.map((t) => (t.id === prevSnapshot.id ? prevSnapshot : t)) }));
+        void syncRemote((client) => upsertTaskRemote(client, prevSnapshot), () => setWorkspace((prev) => ({ ...prev, tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, status: 'Selesai', progress: 100 } : t)) })));
+      },
+    });
+  }
+
+  function handleTrashTasks(ids: string[]) {
+    const now = new Date().toISOString();
+    const idSet = new Set(ids);
+    const affected = workspace.tasks.filter((t) => idSet.has(t.id)).map((t) => ({ ...t, deletedAt: now }));
+    setWorkspace((prev) => ({ ...prev, tasks: prev.tasks.map((t) => (idSet.has(t.id) ? { ...t, deletedAt: now } : t)) }));
+    affected.forEach((t) => { void syncRemote((client) => upsertTaskRemote(client, t), rollbackFor('tasks', [t.id])); });
+    addLog('Hapus sementara tugas', `${ids.length} tugas dipindahkan ke Sampah.`);
+    showToast({
+      label: `${ids.length} tugas dihapus.`,
+      actionLabel: 'Urungkan',
+      onAction: () => {
+        setWorkspace((prev) => ({ ...prev, tasks: prev.tasks.map((t) => (idSet.has(t.id) ? { ...t, deletedAt: null } : t)) }));
+        affected.forEach((t) => { void syncRemote((client) => upsertTaskRemote(client, { ...t, deletedAt: null })); });
+      },
+    });
+  }
+
+  function handleBulkUpdateTasks(ids: string[], patch: Partial<Pick<Task, 'status' | 'priority' | 'picId' | 'progress'>>) {
+    const now = new Date().toISOString();
+    const idSet = new Set(ids);
+    const prevSnapshot = workspace.tasks.filter((t) => idSet.has(t.id)).map((t) => ({ ...t }));
+    const updatedTasks = prevSnapshot.map((t) => {
+      const merged = { ...t, ...patch, updatedAt: now };
+      if (patch.status === 'Selesai') merged.completedAt = t.completedAt ?? now;
+      else if (patch.status) merged.completedAt = null;
+      return merged;
+    });
+    const updatedMap = new Map(updatedTasks.map((t) => [t.id, t]));
+    setWorkspace((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => updatedMap.get(t.id) ?? t),
+    }));
+    updatedTasks.forEach((t) => { void syncRemote((client) => upsertTaskRemote(client, t), rollbackFor('tasks', [t.id])); });
+    addLog('Ubah massal tugas', `${ids.length} tugas diperbarui.`);
+    showToast({
+      label: `${ids.length} tugas diperbarui.`,
+      actionLabel: 'Urungkan',
+      onAction: () => {
+        const prevMap = new Map(prevSnapshot.map((t) => [t.id, t]));
+        setWorkspace((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => prevMap.get(t.id) ?? t),
+        }));
+        prevSnapshot.forEach((t) => { void syncRemote((client) => upsertTaskRemote(client, t)); });
+      },
+    });
+  }
+
+  function handleImportTasksCsv(rows: CsvTaskPreviewRow[]) {
+    if (!currentActivity || !activeOrgId || rows.length === 0) return;
+    const now = new Date().toISOString();
+    const created: Task[] = rows.map((r, idx) => ({
+      id: crypto.randomUUID(),
+      organizationId: activeOrgId,
+      activityId: currentActivity.id,
+      title: r.title,
+      description: '',
+      category: r.category,
+      phase: r.phase,
+      priority: r.priority,
+      picId: r.picId,
+      startDate: r.startDate,
+      deadline: r.deadline,
+      status: r.status,
+      progress: r.progress,
+      reviewStatus: r.reviewStatus,
+      revisionNotes: r.revisionNotes,
+      referenceLinks: [],
+      resultLinks: [],
+      sortOrder: 900 + idx,
+      completedAt: r.status === 'Selesai' ? now : null,
+      isArchived: false,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const undo = rollbackFor('tasks', created.map((t) => t.id));
+    setWorkspace((prev) => ({ ...prev, tasks: [...created, ...prev.tasks] }));
+    void syncRemote(async (client) => {
+      for (const t of created) await upsertTaskRemote(client, t);
+    }, undo);
+    addLog('Impor CSV tugas', `${created.length} tugas diimpor ke "${currentActivity.name}".`);
+    showToast({ label: `${created.length} tugas berhasil diimpor dari CSV.` });
+  }
+
+  function handleSaveActivity(activity: Activity) {
+    const exists = workspace.activities.some((a) => a.id === activity.id);
+    setWorkspace((prev) => ({
+      ...prev,
+      activities: exists
+        ? prev.activities.map((a) => (a.id === activity.id ? activity : a))
+        : [activity, ...prev.activities],
+    }));
+    if (!exists) setActiveActivityId(activity.id);
+    void syncRemote((client) => upsertActivityRemote(client, activity), rollbackFor('activities', [activity.id]));
+    addLog(exists ? 'Ubah kegiatan' : 'Tambah kegiatan', activity.name);
+    showToast({ label: exists ? `Kegiatan "${activity.name}" diperbarui.` : `Kegiatan "${activity.name}" ditambahkan.` });
+  }
+
+  function handleToggleArchiveActivity(activity: Activity) {
+    const next = { ...activity, isArchived: !activity.isArchived };
+    setWorkspace((prev) => ({ ...prev, activities: prev.activities.map((a) => (a.id === activity.id ? next : a)) }));
+    void syncRemote((client) => upsertActivityRemote(client, next), rollbackFor('activities', [activity.id]));
+    addLog(activity.isArchived ? 'Buka arsip' : 'Arsipkan', activity.name);
+  }
+
+  function handleTrashActivity(activity: Activity) {
+    const next = { ...activity, deletedAt: new Date().toISOString() };
+    setWorkspace((prev) => ({ ...prev, activities: prev.activities.map((a) => (a.id === activity.id ? next : a)) }));
+    void syncRemote((client) => upsertActivityRemote(client, next), rollbackFor('activities', [activity.id]));
+    addLog('Hapus kegiatan', activity.name);
+    showToast({
+      label: `"${activity.name}" dihapus.`,
+      actionLabel: 'Urungkan',
+      onAction: () => {
+        const restored = { ...activity, deletedAt: null };
+        setWorkspace((prev) => ({ ...prev, activities: prev.activities.map((a) => (a.id === activity.id ? restored : a)) }));
+        void syncRemote((client) => upsertActivityRemote(client, restored));
+      },
+    });
+  }
+
+  function handleAddMember(member: Member) {
+    setWorkspace((prev) => ({ ...prev, members: [...prev.members, member] }));
+    void syncRemote((client) => upsertMemberRemote(client, member), rollbackFor('members', [member.id]));
+    addLog('Tambah anggota', member.name);
+    showToast({ label: `Anggota "${member.name}" ditambahkan.` });
+  }
+
+  function handleBulkAddMembers(newMembers: Member[]) {
+    if (newMembers.length === 0) return;
+    setWorkspace((prev) => ({ ...prev, members: [...prev.members, ...newMembers] }));
+    newMembers.forEach((m) => { void syncRemote((client) => upsertMemberRemote(client, m), rollbackFor('members', [m.id])); });
+    addLog('Tambah anggota massal', `${newMembers.length} anggota ditambahkan.`);
+    showToast({ label: `${newMembers.length} anggota berhasil ditambahkan.` });
+  }
+
+  function handleUpdateMember(member: Member) {
+    const prevSnapshot = workspace.members;
+    setWorkspace((prev) => ({
+      ...prev,
+      members: prev.members.map((m) => (m.id === member.id ? member : m)),
+    }));
+    void syncRemote(
+      (client) => upsertMemberRemote(client, member),
+      () => setWorkspace((prev) => ({ ...prev, members: prevSnapshot })),
+    );
+    addLog('Ubah anggota', `${member.name} (${member.role})`);
+    showToast({ label: `Anggota "${member.name}" diperbarui.` });
+  }
+
+  function handleUpdateActivityMembers(activityId: string, memberIds: string[]) {
+    const uniqueIds = Array.from(new Set(memberIds.filter(Boolean)));
+    const prevActivities = workspace.activities;
+    setWorkspace((prev) => ({
+      ...prev,
+      activities: prev.activities.map((a) => (a.id === activityId ? { ...a, memberIds: uniqueIds } : a)),
+    }));
+    void syncRemote(
+      (client) => syncActivityMembersRemote(client, activityId, uniqueIds),
+      () => setWorkspace((prev) => ({ ...prev, activities: prevActivities })),
+    );
+  }
+
+  function handleCopyMembers(sourceActivityId: string, targetActivityId: string) {
+    const source = workspace.activities.find((a) => a.id === sourceActivityId);
+    const target = workspace.activities.find((a) => a.id === targetActivityId);
+    if (!source || !target) return;
+    const beforeSet = new Set(target.memberIds ?? []);
+    const merged = Array.from(new Set([...(target.memberIds ?? []), ...(source.memberIds ?? [])]));
+    const addedCount = merged.length - beforeSet.size;
+    handleUpdateActivityMembers(targetActivityId, merged);
+    addLog('Salin panitia', `${addedCount} anggota disalin dari "${source.name}" ke "${target.name}".`, null);
+    showToast({
+      label: addedCount > 0 ? `${addedCount} panitia disalin ke "${target.name}".` : `Semua panitia dari "${source.name}" sudah ada.`,
+    });
+  }
+
+  function handleTrashMember(member: Member) {
+    const next = { ...member, deletedAt: new Date().toISOString() };
+    setWorkspace((prev) => ({ ...prev, members: prev.members.map((m) => (m.id === member.id ? next : m)) }));
+    void syncRemote((client) => upsertMemberRemote(client, next), rollbackFor('members', [member.id]));
+    addLog('Hapus anggota', member.name);
+    showToast({
+      label: `"${member.name}" dihapus.`,
+      actionLabel: 'Urungkan',
+      onAction: () => {
+        const restored = { ...member, deletedAt: null };
+        setWorkspace((prev) => ({ ...prev, members: prev.members.map((m) => (m.id === member.id ? restored : m)) }));
+        void syncRemote((client) => upsertMemberRemote(client, restored));
+      },
+    });
+  }
+
+  async function handleRefresh() {
+    if (sessionMode === 'auth') {
+      await syncQueueRef.current;
+      await loadRemoteWorkspace(supabaseConfig);
+      showToast({ label: 'Data disegarkan dari Supabase.' });
+    } else {
+      showToast({ label: 'Data lokal sudah paling baru.' });
+    }
+  }
+
+  async function handleSignOut() {
+    if (sessionMode === 'auth') { const client = getSupabaseClient(supabaseConfig); await client?.auth.signOut(); }
+    setUserEmail(''); setOrgRoles({}); setSyncError(''); setShareOpen(false); setSessionMode('gate');
+  }
+  if (shareToken) {
+    return <SharedActivityView token={shareToken} supabaseConfig={supabaseConfig} />;
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6" style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-secondary)' }}>
+        <BrandLogo size={32} />
+        <p className="text-[15px] font-medium">Memeriksa sesi...</p>
+      </div>
+    );
+  }
+
+  if (sessionMode === 'gate') {
+    return (
+      <AuthGate
+        supabaseConfig={supabaseConfig}
+        onEnterDemo={() => {
+          const demo = loadDemoWorkspace();
+          setWorkspace(demo);
+          setActiveOrgId(demo.organizations[0]?.id ?? '');
+          setActiveActivityId(demo.activities.find((a) => !a.deletedAt && !a.isArchived)?.id ?? '');
+          setSessionMode('demo');
+        }}
+        onAuthenticated={(email) => {
+          setUserEmail(email);
+          setSessionMode('auth');
+          void loadRemoteWorkspace(supabaseConfig);
+        }}
+      />
+    );
+  }
+
+  const trashCount =
+    workspace.tasks.filter((t) => t.organizationId === activeOrgId && t.deletedAt).length +
+    workspace.activities.filter((a) => a.organizationId === activeOrgId && a.deletedAt).length +
+    workspace.members.filter((m) => m.organizationId === activeOrgId && m.deletedAt).length;
+  const pageTitle = ALL_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Ringkasan';
+  const hasOrg = Boolean(activeOrgId);
+
+  return (
+    <div className="relative flex min-h-dvh flex-col" style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}>
+      <AmbientBackground variant="app" />
+      <header className="sticky-header-glass sticky top-0 z-30 border-b px-4 py-3 md:px-6" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandLogo size={26} className="flex-shrink-0" />
+            <span className="font-display sr-only text-lg font-bold tracking-tight sm:not-sr-only">Kendali</span>
+            {sessionMode === 'demo' && (
+              <span className="font-mono-num hidden rounded-[6px] border px-2 py-0.5 text-[12px] font-bold sm:inline" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>DEMO</span>
+            )}
+            <OrgSwitcher
+              organizations={workspace.organizations}
+              activeOrgId={activeOrgId}
+              activities={selectableActivities}
+              activeActivityId={currentActivity?.id ?? ''}
+              taskCountByActivity={taskCountByActivity}
+              onSelectOrg={(orgId) => {
+                setActiveOrgId(orgId);
+                const firstAct = workspace.activities.find((a) => a.organizationId === orgId && !a.deletedAt && !a.isArchived);
+                setActiveActivityId(firstAct?.id ?? '');
+              }}
+              onSelectActivity={(id) => setActiveActivityId(id)}
+              onOpenAddOrg={() => setAddOrgOpen(true)}
+              onDeleteOrg={handleDeleteOrganization}
+              canDeleteOrg={(orgId) => sessionMode === 'demo' || orgRoles[orgId] === 'Admin'}
+            />
+          </div>
+          <div className="flex flex-shrink-0 items-center gap-2">
+            <button type="button" onClick={() => setCmdOpen(true)} aria-label="Cari cepat" className="flex h-11 w-11 items-center justify-center rounded-[8px] border sm:w-auto sm:gap-1.5 sm:rounded-full sm:px-3.5" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)', backgroundColor: 'var(--bg-canvas)' }}>
+              <Search className="h-4 w-4 sm:hidden" aria-hidden="true" />
+              <Command className="hidden h-4 w-4 sm:block" aria-hidden="true" />
+              <span className="hidden text-[13px] font-semibold sm:inline">Cari... Ctrl+K</span>
+            </button>
+            {sessionMode === 'auth' && currentActivity && canManage && (<button type="button" onClick={() => setShareOpen(true)} aria-label="Bagikan kegiatan" className="inline-flex h-11 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] font-bold" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)', backgroundColor: 'var(--bg-canvas)' }}><Share2 className="h-4 w-4" aria-hidden="true" /><span className="hidden md:inline">Bagikan</span></button>)}
+            <button type="button" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))} aria-label={`Ganti ke tema ${theme === 'dark' ? 'terang' : 'gelap'}`} className="kendali-toggle-squash flex h-11 w-11 items-center justify-center rounded-[8px] border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}>
+              {theme === 'dark' ? <Sun key="sun" className="kendali-morph-swap h-4 w-4" aria-hidden="true" /> : <Moon key="moon" className="kendali-morph-swap h-4 w-4" aria-hidden="true" />}
+            </button>
+            <button type="button" onClick={() => { if (!currentActivity) { setActiveTab('activities'); return; } setEditingTask(null); setTaskModalOpen(true); }} aria-label="Buat tugas baru" className="kendali-btn-smooth kendali-toggle-squash inline-flex h-11 items-center gap-1.5 rounded-[8px] px-3.5 text-[14px] font-bold" style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Buat tugas</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="relative z-10 mx-auto flex w-full max-w-[1440px] flex-1">
+        <aside className={`hidden flex-shrink-0 border-r px-3 py-4 transition-[width] duration-700 ease-out lg:block ${sidebarCollapsed ? 'w-[76px]' : 'w-64'}`} style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            {!sidebarCollapsed && (
+              <button type="button" onClick={() => setAddOrgOpen(true)} className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-[8px] border px-2.5 text-[13px] font-bold transition-colors hover:border-[var(--primary)]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)', backgroundColor: 'var(--bg-surface)' }}>
+                <Building2 className="h-4 w-4" aria-hidden="true" />
+                <span>+ Organisasi</span>
+              </button>
+            )}
+            <button type="button" onClick={() => setSidebarCollapsed((v) => !v)} aria-label={sidebarCollapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'} className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-[8px] border" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" aria-hidden="true" /> : <PanelLeftClose className="h-4 w-4" aria-hidden="true" />}
+            </button>
+          </div>
+          <nav aria-label="Navigasi utama" className="space-y-4">
+            {NAV_GROUPS.map((group) => {
+              const isOpen = sidebarCollapsed || openGroups[group.key];
+              return (
+                <div key={group.key} className="space-y-1">
+                  {!sidebarCollapsed && (
+                    <button type="button" onClick={() => setOpenGroups((p) => ({ ...p, [group.key]: !p[group.key] }))} className="flex w-full items-center justify-between px-2.5 py-1.5 text-[12px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                      <span>{group.label}</span>
+                      <ChevronDown className={`h-4 w-4 transition-transform ${isOpen ? '' : '-rotate-90'}`} aria-hidden="true" />
+                    </button>
+                  )}
+                  {isOpen && (
+                    <div className="space-y-1">
+                      {group.items.map(({ id, label, icon: Icon }) => {
+                        const active = activeTab === id;
+                        return (
+                          <button key={id} type="button" title={sidebarCollapsed ? label : undefined} onClick={() => { if (id === 'tasks') { setTaskPresetStatus('ALL'); setTaskPresetUrgent(false); } setActiveTab(id); }} aria-current={active ? 'page' : undefined} className={`kendali-tab-pill kendali-toggle-squash flex min-h-[46px] w-full items-center rounded-[8px] text-[15px] font-semibold transition-all duration-700 ${sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'}`} style={active ? { backgroundColor: 'var(--primary)', color: 'var(--primary-fg)', transform: 'translateX(3px)' } : { color: 'var(--text-secondary)' }}>
+                            <span className="flex items-center gap-3"><Icon className="h-[18px] w-[18px]" aria-hidden="true" />{!sidebarCollapsed && label}</span>
+                            {!sidebarCollapsed && id === 'dashboard' && urgentCount > 0 && <span className="font-mono-num text-[12px] font-bold">{urgentCount}</span>}
+                            {!sidebarCollapsed && id === 'trash' && trashCount > 0 && <span className="font-mono-num text-[12px] font-bold">{trashCount}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
+        </aside>
+
+        <main className="mobile-safe-content min-w-0 flex-1 px-4 py-6 md:px-8 md:py-7">
+          <PullToRefresh onRefresh={handleRefresh}>
+            {syncError && (
+              <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-4 py-3 text-[14px] font-medium" style={{ color: 'var(--danger-fg)', backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)' }}>
+                <span>{syncError}</span>
+                <button type="button" onClick={() => void handleRefresh()} className="rounded-[6px] border px-3 py-1 text-[12px] font-bold" style={{ borderColor: 'var(--danger-border)' }}>Coba lagi</button>
+              </div>
+            )}
+
+            {!hasOrg ? (
+              <form onSubmit={handleCreateFirstOrg} noValidate className="mx-auto max-w-md space-y-4 rounded-[14px] border p-6" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                <h1 className="font-display text-2xl font-bold">Buat Organisasi Pertama</h1>
+                <p className="text-[15px]" style={{ color: 'var(--text-secondary)' }}>Beri nama organisasi atau kepanitiaan untuk mulai memantau tugas.</p>
+                <div>
+                  <label htmlFor="first-org-name" className="block text-[14px] font-semibold">Nama organisasi</label>
+                  <input id="first-org-name" value={newOrgName} onChange={(e) => { setNewOrgName(e.target.value); if (firstOrgError) setFirstOrgError(''); }} placeholder="Panitia Seminar 2027" className="mt-1.5 min-h-[46px] w-full rounded-[8px] border px-3.5 text-[15px] font-medium" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: firstOrgError ? 'var(--danger-border)' : 'var(--border-strong)', color: 'var(--text-primary)' }} />
+                  {firstOrgError && <p role="alert" className="mt-1.5 text-[13px] font-medium" style={{ color: 'var(--danger-fg)' }}>{firstOrgError}</p>}
+                </div>
+                <button type="submit" className="min-h-[46px] w-full rounded-[8px] text-[15px] font-bold" style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}>Buat & Lanjutkan</button>
+              </form>
+            ) : (
+              <>
+                <div className="mb-6">
+                  <h1 className="font-display text-2xl font-bold tracking-[-0.015em] md:text-3xl"><ScrambleText text={pageTitle} /></h1>
+                  {currentActivity && <p className="mt-1 text-[15px] font-medium" style={{ color: 'var(--text-secondary)' }}>{currentActivity.name}</p>}
+                </div>
+                <div ref={viewRef}>
+                  {remoteLoading ? (
+                    <SkeletonDashboard />
+                  ) : (
+                    <>
+                      {activeTab === 'dashboard' && <DashboardView activity={currentActivity} tasks={currentActivityTasks} members={orgMembers} onOpenTask={(t) => { setEditingTask(t); setTaskModalOpen(true); }} onCreateTask={openNewTask} onGoTasks={(s = 'ALL', u = false) => { setTaskPresetStatus(s); setTaskPresetUrgent(u); setActiveTab('tasks'); }} />}
+                      {activeTab === 'tasks' && <TasksView tasks={currentActivityTasks} members={orgMembers} currentUserEmail={userEmail} initialStatusFilter={taskPresetStatus} initialUrgentOnly={taskPresetUrgent} onOpenTask={(t) => { setEditingTask(t); setTaskModalOpen(true); }} onQuickComplete={handleQuickComplete} onCreateTask={openNewTask} onBulkTrash={handleTrashTasks} onBulkUpdate={handleBulkUpdateTasks} />}
+                      {activeTab === 'activities' && <ActivitiesView organizationId={activeOrgId} activities={orgActivities} tasks={workspace.tasks} activeActivityId={currentActivity?.id ?? null} onSelectActivity={(id) => { setActiveActivityId(id); setActiveTab('dashboard'); }} onSaveActivity={handleSaveActivity} onToggleArchive={handleToggleArchiveActivity} onTrashActivity={handleTrashActivity} canManageWork={canManage} onCopyMembers={handleCopyMembers} />}
+                      {activeTab === 'members' && <MembersView organizationId={activeOrgId} members={orgMembers} tasks={workspace.tasks} activeActivity={currentActivity} activities={orgActivities} canManageWork={canManage} onAddMember={handleAddMember} onBulkAddMembers={handleBulkAddMembers} onUpdateMember={handleUpdateMember} onTrashMember={handleTrashMember} onUpdateActivityMembers={handleUpdateActivityMembers} onCopyMembers={handleCopyMembers} />}
+                      {activeTab === 'history' && <HistoryView logs={workspace.logs.filter((l) => l.organizationId === activeOrgId)} />}
+                      {activeTab === 'trash' && (
+                        <TrashView
+                          tasks={workspace.tasks.filter((t) => t.organizationId === activeOrgId)} activities={orgActivities} members={orgMembers} canManageWork={canManage}
+                          onRestoreTask={(id) => { const f = workspace.tasks.find((t) => t.id === id); setWorkspace((p) => ({ ...p, tasks: p.tasks.map((t) => (t.id === id ? { ...t, deletedAt: null } : t)) })); if (f) void syncRemote((c) => upsertTaskRemote(c, { ...f, deletedAt: null }), rollbackFor('tasks', [id])); }}
+                          onPurgeTask={(id) => { setWorkspace((p) => ({ ...p, tasks: p.tasks.filter((t) => t.id !== id) })); void syncRemote((c) => purgeTaskRemote(c, id), rollbackFor('tasks', [id])); }}
+                          onRestoreActivity={(id) => { const f = workspace.activities.find((a) => a.id === id); setWorkspace((p) => ({ ...p, activities: p.activities.map((a) => (a.id === id ? { ...a, deletedAt: null } : a)) })); if (f) void syncRemote((c) => upsertActivityRemote(c, { ...f, deletedAt: null }), rollbackFor('activities', [id])); }}
+                          onPurgeActivity={(id) => { const undoActivity = rollbackFor('activities', [id]); const undoTasks = rollbackFor('tasks', workspace.tasks.filter((t) => t.activityId === id).map((t) => t.id)); setWorkspace((p) => ({ ...p, activities: p.activities.filter((a) => a.id !== id), tasks: p.tasks.filter((t) => t.activityId !== id) })); void syncRemote((c) => purgeActivityRemote(c, id), () => { undoActivity(); undoTasks(); }); }}
+                          onRestoreMember={(id) => { const f = workspace.members.find((m) => m.id === id); setWorkspace((p) => ({ ...p, members: p.members.map((m) => (m.id === id ? { ...m, deletedAt: null } : m)) })); if (f) void syncRemote((c) => upsertMemberRemote(c, { ...f, deletedAt: null }), rollbackFor('members', [id])); }}
+                          onPurgeMember={(id) => { setWorkspace((p) => ({ ...p, members: p.members.filter((m) => m.id !== id) })); void syncRemote((c) => purgeMemberRemote(c, id), rollbackFor('members', [id])); }}
+                        />
+                      )}
+                      {activeTab === 'settings' && (
+                        <SettingsView
+                          theme={theme} onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                          supabaseConfig={supabaseConfig} onSaveSupabaseConfig={(cfg) => { saveSupabaseConfig(cfg); setSupabaseConfig(cfg); }}
+                          onExportJSON={() => exportWorkspaceJSON(workspace)}
+                          onImportJSON={(text) => { const p = parseWorkspaceJSON(text); setWorkspace(p); setActiveOrgId(p.organizations[0]?.id ?? ''); setActiveActivityId(p.activities.find((a) => !a.deletedAt && !a.isArchived)?.id ?? ''); }}
+                          onImportTasksCsv={handleImportTasksCsv}
+                          existingTasks={currentActivityTasks}
+                          members={orgMembers}
+                          canImportCsv={Boolean(currentActivity && canManage)}
+                          onResetDemo={() => { const f = clearDemoWorkspace(); setWorkspace(f); setActiveOrgId(f.organizations[0]?.id ?? ''); setActiveActivityId(f.activities.find((a) => !a.deletedAt && !a.isArchived)?.id ?? ''); }}
+                          isDemoMode={sessionMode === 'demo'} onSignOut={handleSignOut}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </PullToRefresh>
+        </main>
+      </div>
+
+      <nav aria-label="Navigasi bawah ponsel" className="safe-bottom-pad sticky-header-glass fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t lg:hidden" style={{ borderColor: 'var(--border-subtle)' }}>
+        {ALL_NAV_ITEMS.slice(0, 4).map(({ id, label, icon: Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button key={id} type="button" onClick={() => { if (id === 'tasks') { setTaskPresetStatus('ALL'); setTaskPresetUrgent(false); } setActiveTab(id); setMobileMoreOpen(false); }} aria-current={active ? 'page' : undefined} className="flex min-h-[58px] flex-col items-center justify-center gap-0.5 text-[12px] font-semibold" style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" /><span>{label}</span>
+            </button>
+          );
+        })}
+        <button type="button" onClick={() => setMobileMoreOpen((v) => !v)} aria-expanded={mobileMoreOpen} className="flex min-h-[58px] flex-col items-center justify-center gap-0.5 text-[12px] font-semibold" style={{ color: mobileMoreOpen || activeTab === 'history' || activeTab === 'trash' || activeTab === 'settings' ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+          {mobileMoreOpen ? <X className="h-[18px] w-[18px]" aria-hidden="true" /> : <Menu className="h-[18px] w-[18px]" aria-hidden="true" />}<span>Lainnya</span>
+        </button>
+      </nav>
+
+      <BottomSheet isOpen={mobileMoreOpen} title="Sistem & Organisasi" onClose={() => setMobileMoreOpen(false)}>
+        <div className="space-y-2">
+          <button type="button" onClick={() => { setMobileMoreOpen(false); setAddOrgOpen(true); }} className="flex min-h-[48px] w-full items-center gap-2.5 rounded-[10px] border px-4 text-[15px] font-bold" style={{ borderColor: 'var(--primary)', backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}>
+            <Building2 className="h-4 w-4" aria-hidden="true" />
+            <span>Tambah Organisasi / Kepanitiaan</span>
+          </button>
+          {ALL_NAV_ITEMS.slice(4).map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" onClick={() => { setActiveTab(id); setMobileMoreOpen(false); }} className="flex min-h-[48px] w-full items-center justify-between rounded-[10px] border px-4 text-[15px] font-semibold" style={{ borderColor: activeTab === id ? 'var(--primary)' : 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+              <span className="flex items-center gap-2.5"><Icon className="h-4 w-4" aria-hidden="true" />{label}</span>
+              {id === 'trash' && trashCount > 0 && <span className="font-mono-num text-[12px] font-bold">{trashCount}</span>}
+            </button>
+          ))}
+        </div>
+      </BottomSheet>
+
+      <FloatingActionMenu
+        onCreateTask={() => { if (!currentActivity) { setActiveTab('activities'); return; } setEditingTask(null); setTaskModalOpen(true); }}
+        onCreateOrg={() => setAddOrgOpen(true)}
+        onSearch={() => setCmdOpen(true)}
+        onRefresh={() => { void handleRefresh(); }}
+        refreshing={remoteLoading}
+      />
+
+      {toast && (
+        <SwipeableToast label={toast.label} hint={toast.hint} variant={toast.variant} actionLabel={toast.actionLabel} onAction={toast.onAction} onDismiss={() => setToast(null)} />
+      )}
+
+      <AddOrgModal isOpen={addOrgOpen} onClose={() => setAddOrgOpen(false)} onCreate={handleCreateOrganization} />
+      {sessionMode === 'auth' && currentActivity && canManage && (
+        <ShareModal
+          isOpen={shareOpen}
+          client={getSupabaseClient(supabaseConfig)}
+          activityId={currentActivity.id}
+          activityName={currentActivity.name}
+          organizationId={activeOrgId}
+          members={orgMembers.filter((m) => !m.deletedAt && m.isActive)}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {currentActivity && (
+        <TaskModal
+          isOpen={taskModalOpen}
+          initialTask={editingTask}
+          latestUpdatedAt={workspace.tasks.find((t) => t.id === editingTask?.id)?.updatedAt}
+          activityId={currentActivity.id}
+          organizationId={activeOrgId}
+          members={orgMembers.filter((m) => !m.deletedAt && m.isActive)}
+          titleSuggestions={Array.from(new Set(workspace.tasks.filter((t) => t.organizationId === activeOrgId && !t.deletedAt).map((t) => t.title)))}
+          roleSuggestions={Array.from(new Set(orgMembers.filter((m) => !m.deletedAt).map((m) => m.role)))}
+          onClose={() => { setTaskModalOpen(false); setEditingTask(null); }}
+          onSave={handleSaveTask}
+          onAddMember={handleAddMember}
+          onDelete={(t) => handleTrashTasks([t.id])}
+        />
+      )}
+
+      {cmdOpen && <CommandPalette isOpen activities={orgActivities} onClose={() => setCmdOpen(false)} onNavigate={setActiveTab} onSelectActivity={(id) => { setActiveActivityId(id); setActiveTab('dashboard'); }} onCreateTask={openNewTask} onExportJSON={() => exportWorkspaceJSON(workspace)} onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))} />}
+    </div>
+  );
+}

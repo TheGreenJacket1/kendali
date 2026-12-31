@@ -1,19 +1,5 @@
--- ========================================================================
--- Schema: Aplikasi Monitoring Tugas Organisasi (Biaya Rp0 - Supabase Free)
--- Model Akses: Tanpa Login / Public Anon Access
--- ========================================================================
--- CATATAN KEAMANAN & ARSITEKTUR:
--- Aplikasi ini dirancang tanpa sistem autentikasi pengguna (login/register).
--- Sesuai kebutuhan operasional Rp0 dan kemudahan akses bagi panitia/staf,
--- kredensial anon key Supabase digunakan untuk membaca dan menulis data.
--- Kode organisasi dan peran staf hanya berlaku sebagai pembeda tampilan di UI,
--- bukan batas keamanan kriptografis. Jangan menyimpan data rahasia/sensitif.
--- ========================================================================
-
--- 1. EXTENSIONS
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 2. TABEL: ORGANISASI
 CREATE TABLE IF NOT EXISTS organizations (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(255) NOT NULL,
@@ -23,7 +9,6 @@ CREATE TABLE IF NOT EXISTS organizations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 3. TABEL: ANGGOTA / STAF
 CREATE TABLE IF NOT EXISTS members (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -36,7 +21,6 @@ CREATE TABLE IF NOT EXISTS members (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 4. TABEL: KEGIATAN
 CREATE TABLE IF NOT EXISTS activities (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -51,13 +35,10 @@ CREATE TABLE IF NOT EXISTS activities (
     CONSTRAINT check_activity_dates CHECK (end_date >= start_date)
 );
 
--- Index parsial: Memastikan hanya ada MAKSIMAL 1 kegiatan aktif per organisasi
 CREATE UNIQUE INDEX IF NOT EXISTS unique_active_activity_per_org
 ON activities (organization_id)
 WHERE is_active = true;
 
--- Function dan Trigger untuk mengotomatiskan penonaktifan kegiatan lama
--- ketika ada kegiatan baru yang diubah menjadi aktif (is_active = true)
 CREATE OR REPLACE FUNCTION handle_single_active_activity()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -80,7 +61,6 @@ FOR EACH ROW
 WHEN (NEW.is_active = true)
 EXECUTE FUNCTION handle_single_active_activity();
 
--- 5. TABEL: TUGAS
 CREATE TABLE IF NOT EXISTS tasks (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -104,7 +84,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     
-    -- Validasi Constraints
     CONSTRAINT check_task_dates CHECK (deadline >= start_date),
     CONSTRAINT check_task_progress CHECK (progress >= 0 AND progress <= 100),
     CONSTRAINT check_task_category CHECK (category IN ('Desain', 'Publikasi', 'Dokumentasi', 'Administrasi', 'Lainnya')),
@@ -113,18 +92,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     CONSTRAINT check_task_status CHECK (status IN ('Belum dikerjakan', 'Dikerjakan', 'Revisi', 'Selesai')),
     CONSTRAINT check_task_review_status CHECK (review_status IN ('Belum diajukan', 'Menunggu review', 'Disetujui', 'Perlu revisi')),
     
-    -- Tugas Selesai WAJIB progres 100% dan memiliki tanggal selesai
     CONSTRAINT check_task_completed_rules CHECK (
         status <> 'Selesai' OR (progress = 100 AND completed_at IS NOT NULL)
     ),
     
-    -- Status Revisi WAJIB memiliki catatan revisi
     CONSTRAINT check_task_revision_notes CHECK (
         (status <> 'Revisi' AND review_status <> 'Perlu revisi') OR (revision_notes IS NOT NULL AND length(trim(revision_notes)) > 0)
     )
 );
 
--- 6. TABEL: LOG AKTIVITAS (AUDIT TRAIL)
 CREATE TABLE IF NOT EXISTS activity_logs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -136,7 +112,6 @@ CREATE TABLE IF NOT EXISTS activity_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 7. INDEXES UNTUK PERFORMA QUERY
 CREATE INDEX IF NOT EXISTS idx_members_org ON members(organization_id);
 CREATE INDEX IF NOT EXISTS idx_activities_org ON activities(organization_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_activity ON tasks(activity_id);
@@ -146,8 +121,6 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON tasks(deadline);
 CREATE INDEX IF NOT EXISTS idx_activity_logs_org ON activity_logs(organization_id, created_at DESC);
 
--- 8. ROW LEVEL SECURITY (RLS) DENGAN AKSES ANON
--- Karena tidak ada login pengguna, RLS dibuka penuh untuk peran anon
 ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE activities ENABLE ROW LEVEL SECURITY;
@@ -160,8 +133,6 @@ CREATE POLICY "Akses publik kegiatan" ON activities FOR ALL TO anon USING (true)
 CREATE POLICY "Akses publik tugas" ON tasks FOR ALL TO anon USING (true) WITH CHECK (true);
 CREATE POLICY "Akses publik log" ON activity_logs FOR ALL TO anon USING (true) WITH CHECK (true);
 
--- 9. SUPABASE REALTIME REPLICATION
--- Mengaktifkan sinkronisasi realtime pada tabel utama
 DO $$
 BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE organizations, members, activities, tasks, activity_logs;

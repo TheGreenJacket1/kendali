@@ -1,714 +1,1030 @@
-import React, { useState, useEffect, useCallback } from 'react'
-import { createPortal } from 'react-dom'
-import {
-  X,
-  AlertCircle,
-  Link,
-  Plus,
-  Trash2,
-  Calendar,
-  User,
-  CheckCircle2,
-  Layers,
-} from 'lucide-react'
-import {
-  Task,
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Eye, Redo2, RotateCcw, Search, Undo2, UserPlus, X } from 'lucide-react';
+import type {
   Member,
+  ReviewStatus,
+  Task,
   TaskCategory,
   TaskPhase,
   TaskPriority,
   TaskStatus,
-  TaskReviewStatus,
-  TaskTemplate,
-} from '../types'
-import { validateTask, ValidationError } from '../utils/validation'
-import { getJakartaTodayString } from '../utils/date'
-import { storageService } from '../services/storage'
-import {
-  TaskTemplateModal,
-  TaskTemplateDraft,
-  applyTemplateToTask,
-} from './TaskTemplateModal'
+} from '../types/domain';
+import { todayJakartaISO } from '../utils/deadline';
+import { clearDraft, loadDraft, saveDraft } from '../utils/drafts';
+import { useDialogFocus } from '../utils/useDialogFocus';
+import { sanitizeExternalUrl } from '../utils/security';
+import { normalizeTaskRules, validateTaskInput } from '../utils/validation';
 
-interface TaskModalProps {
-  isOpen: boolean
-  taskToEdit?: Task | null
-  activityId: string
-  organizationId: string
-  members: Member[]
-  onClose: () => void
-  onSave: (taskData: Partial<Task>) => Promise<void>
+interface TaskDraft {
+  title: string;
+  description: string;
+  category: TaskCategory;
+  phase: TaskPhase;
+  priority: TaskPriority;
+  picId: string;
+  startDate: string;
+  deadline: string;
+  status: TaskStatus;
+  progress: number;
+  reviewStatus: ReviewStatus;
+  revisionNotes: string;
+  referenceUrl: string;
+  resultUrl: string;
 }
 
-const CATEGORIES: TaskCategory[] = ['Desain', 'Publikasi', 'Dokumentasi', 'Administrasi', 'Lainnya']
-const PHASES: TaskPhase[] = ['Pra-acara', 'Hari-H', 'Pasca-acara']
-const PRIORITIES: TaskPriority[] = ['Rendah', 'Sedang', 'Tinggi', 'Mendesak']
-const STATUSES: TaskStatus[] = ['Belum dikerjakan', 'Dikerjakan', 'Revisi', 'Selesai']
-const REVIEW_STATUSES: TaskReviewStatus[] = [
-  'Belum diajukan',
-  'Menunggu review',
-  'Disetujui',
-  'Perlu revisi',
-]
+interface TaskModalProps {
+  isOpen: boolean;
+  initialTask: Task | null;
+  latestUpdatedAt?: string;
+  activityId: string;
+  organizationId: string;
+  members: Member[];
+  titleSuggestions?: string[];
+  roleSuggestions?: string[];
+  onClose: () => void;
+  onSave: (task: Task, keepOpenForAnother: boolean) => void;
+  onAddMember?: (member: Member) => void;
+  onDelete?: (task: Task) => void;
+}
 
-export const TaskModal: React.FC<TaskModalProps> = ({
+const CATEGORIES: TaskCategory[] = ['Desain', 'Publikasi', 'Dokumentasi', 'Administrasi', 'Lainnya'];
+const PHASES: TaskPhase[] = ['Pra-acara', 'Hari-H', 'Pasca-acara'];
+const PRIORITIES: TaskPriority[] = ['Rendah', 'Sedang', 'Tinggi', 'Mendesak'];
+const STATUSES: TaskStatus[] = ['Belum dikerjakan', 'Dikerjakan', 'Revisi', 'Selesai'];
+const REVIEWS: ReviewStatus[] = ['Belum diajukan', 'Menunggu review', 'Disetujui', 'Perlu revisi'];
+const DEFAULT_ROLES = ['Ketua', 'Sekretaris', 'Bendahara', 'Divisi Acara', 'Divisi Media', 'Divisi Humas', 'Divisi Logistik'];
+
+export function TaskModal({
   isOpen,
-  taskToEdit,
+  initialTask,
+  latestUpdatedAt,
   activityId,
   organizationId,
   members,
+  titleSuggestions = [],
+  roleSuggestions = [],
   onClose,
   onSave,
-}) => {
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [category, setCategory] = useState<TaskCategory>('Desain')
-  const [phase, setPhase] = useState<TaskPhase>('Pra-acara')
-  const [priority, setPriority] = useState<TaskPriority>('Sedang')
-  const [picId, setPicId] = useState('')
-  const [startDate, setStartDate] = useState(getJakartaTodayString())
-  const [deadline, setDeadline] = useState(getJakartaTodayString())
-  const [status, setStatus] = useState<TaskStatus>('Belum dikerjakan')
-  const [progress, setProgress] = useState(0)
-  const [reviewStatus, setReviewStatus] = useState<TaskReviewStatus>('Belum diajukan')
-  const [revisionNotes, setRevisionNotes] = useState('')
-  const [referenceLinks, setReferenceLinks] = useState<string[]>([])
-  const [resultLinks, setResultLinks] = useState<string[]>([])
-  const [newRefLink, setNewRefLink] = useState('')
-  const [newResLink, setNewResLink] = useState('')
-  const [errors, setErrors] = useState<ValidationError[]>([])
-  const [isSubmitting, setIsSubmitting] = useState(false)
+  onAddMember,
+  onDelete,
+}: TaskModalProps) {
+  const today = todayJakartaISO();
+  const draftKey = `task:${organizationId}:${activityId}`;
 
-  // Task templates
-  const [templates, setTemplates] = useState<TaskTemplate[]>([])
-  const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false)
-  const [templateMode, setTemplateMode] = useState<'pick' | 'manage'>('pick')
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<TaskCategory>('Administrasi');
+  const [phase, setPhase] = useState<TaskPhase>('Pra-acara');
+  const [priority, setPriority] = useState<TaskPriority>('Sedang');
+  const [picId, setPicId] = useState('');
+  const [picQuery, setPicQuery] = useState('');
+  const [startDate, setStartDate] = useState(today);
+  const [deadline, setDeadline] = useState(today);
+  const [status, setStatus] = useState<TaskStatus>('Belum dikerjakan');
+  const [progress, setProgress] = useState(0);
+  const [reviewStatus, setReviewStatus] = useState<ReviewStatus>('Belum diajukan');
+  const [revisionNotes, setRevisionNotes] = useState('');
+  const [referenceUrl, setReferenceUrl] = useState('');
+  const [resultUrl, setResultUrl] = useState('');
+  const [error, setError] = useState('');
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const dialogRef = useDialogFocus(isOpen);
+  const [undoStack, setUndoStack] = useState<TaskDraft[]>([]);
+  const [redoStack, setRedoStack] = useState<TaskDraft[]>([]);
 
-  // Active members only for PIC selection
-  const activeMembers = members.filter((m) => m.is_active)
-
-  const loadTemplates = useCallback(() => {
-    try {
-      setTemplates(storageService.getTaskTemplates())
-    } catch {
-      setTemplates([])
-    }
-  }, [])
-
-  useEffect(() => {
-    if (isOpen) loadTemplates()
-  }, [isOpen, loadTemplates])
-
-  // Keep PIC selection valid when members are added/changed while the modal is open.
-  useEffect(() => {
-    if (!isOpen || taskToEdit) return
-    if (!picId || !activeMembers.some((m) => m.id === picId)) {
-      setPicId(activeMembers[0]?.id || '')
-    }
-  }, [isOpen, members, taskToEdit])
+  const [showQuickPic, setShowQuickPic] = useState(false);
+  const [quickPicName, setQuickPicName] = useState('');
+  const [quickPicRole, setQuickPicRole] = useState('');
+  const [quickPicEmail, setQuickPicEmail] = useState('');
+  const [quickPicError, setQuickPicError] = useState('');
 
   useEffect(() => {
-    if (taskToEdit) {
-      setTitle(taskToEdit.title)
-      setDescription(taskToEdit.description || '')
-      setCategory(taskToEdit.category)
-      setPhase(taskToEdit.phase)
-      setPriority(taskToEdit.priority)
-      setPicId(taskToEdit.pic_id)
-      setStartDate(taskToEdit.start_date)
-      setDeadline(taskToEdit.deadline)
-      setStatus(taskToEdit.status)
-      setProgress(taskToEdit.progress)
-      setReviewStatus(taskToEdit.review_status)
-      setRevisionNotes(taskToEdit.revision_notes || '')
-      setReferenceLinks([...(taskToEdit.reference_links || [])])
-      setResultLinks([...(taskToEdit.result_links || [])])
+    if (!isOpen) return;
+    setConfirmClose(false);
+    setShowPreview(false);
+    setUndoStack([]);
+    setRedoStack([]);
+    setShowQuickPic(false);
+    setQuickPicError('');
+    setPicQuery('');
+    setError('');
+    if (initialTask) {
+      setDraftRestored(false);
+      setTitle(initialTask.title);
+      setDescription(initialTask.description);
+      setCategory(initialTask.category);
+      setPhase(initialTask.phase);
+      setPriority(initialTask.priority);
+      setPicId(initialTask.picId);
+      setStartDate(initialTask.startDate);
+      setDeadline(initialTask.deadline);
+      setStatus(initialTask.status);
+      setProgress(initialTask.progress);
+      setReviewStatus(initialTask.reviewStatus);
+      setRevisionNotes(initialTask.revisionNotes);
+      setReferenceUrl(initialTask.referenceLinks[0]?.url ?? '');
+      setResultUrl(initialTask.resultLinks[0]?.url ?? '');
     } else {
-      // Default initial form
-      setTitle('')
-      setDescription('')
-      setCategory('Desain')
-      setPhase('Pra-acara')
-      setPriority('Sedang')
-      setPicId(activeMembers[0]?.id || '')
-      setStartDate(getJakartaTodayString())
-      setDeadline(getJakartaTodayString())
-      setStatus('Belum dikerjakan')
-      setProgress(0)
-      setReviewStatus('Belum diajukan')
-      setRevisionNotes('')
-      setReferenceLinks([])
-      setResultLinks([])
-    }
-    setErrors([])
-    setNewRefLink('')
-    setNewResLink('')
-  }, [taskToEdit, isOpen])
-
-  if (!isOpen) return null
-
-  // Auto handle status change rules
-  const handleStatusChange = (newStatus: TaskStatus) => {
-    setStatus(newStatus)
-    if (newStatus === 'Selesai') {
-      setProgress(100)
-      setReviewStatus('Disetujui')
-    } else if (status === 'Selesai') {
-      if (progress === 100) {
-        setProgress(80)
+      const saved = loadDraft<TaskDraft>(draftKey);
+      if (saved && (saved.title || saved.description || saved.referenceUrl || saved.resultUrl || saved.revisionNotes)) {
+        setTitle(saved.title ?? '');
+        setDescription(saved.description ?? '');
+        setCategory(saved.category ?? 'Administrasi');
+        setPhase(saved.phase ?? 'Pra-acara');
+        setPriority(saved.priority ?? 'Sedang');
+        setPicId(saved.picId || members[0]?.id || '');
+        setStartDate(saved.startDate || today);
+        setDeadline(saved.deadline || today);
+        setStatus(saved.status ?? 'Belum dikerjakan');
+        setProgress(typeof saved.progress === 'number' ? saved.progress : 0);
+        setReviewStatus(saved.reviewStatus ?? 'Belum diajukan');
+        setRevisionNotes(saved.revisionNotes ?? '');
+        setReferenceUrl(saved.referenceUrl ?? '');
+        setResultUrl(saved.resultUrl ?? '');
+        setDraftRestored(true);
+      } else {
+        setDraftRestored(false);
+        setTitle('');
+        setDescription('');
+        setCategory('Administrasi');
+        setPhase('Pra-acara');
+        setPriority('Sedang');
+        setPicId(members[0]?.id ?? '');
+        setStartDate(today);
+        setDeadline(today);
+        setStatus('Belum dikerjakan');
+        setProgress(0);
+        setReviewStatus('Belum diajukan');
+        setRevisionNotes('');
+        setReferenceUrl('');
+        setResultUrl('');
       }
     }
-  }
+  }, [isOpen, initialTask, draftKey, today]);
 
-  const handleReviewStatusChange = (newReview: TaskReviewStatus) => {
-    setReviewStatus(newReview)
-    if (newReview === 'Perlu revisi' && status !== 'Revisi') {
-      setStatus('Revisi')
+  const isDirty = useMemo(() => {
+    if (initialTask) {
+      return (
+        title !== initialTask.title ||
+        description !== initialTask.description ||
+        category !== initialTask.category ||
+        phase !== initialTask.phase ||
+        priority !== initialTask.priority ||
+        picId !== initialTask.picId ||
+        startDate !== initialTask.startDate ||
+        deadline !== initialTask.deadline ||
+        status !== initialTask.status ||
+        progress !== initialTask.progress ||
+        reviewStatus !== initialTask.reviewStatus ||
+        revisionNotes !== initialTask.revisionNotes ||
+        referenceUrl !== (initialTask.referenceLinks[0]?.url ?? '') ||
+        resultUrl !== (initialTask.resultLinks[0]?.url ?? '')
+      );
     }
+    return Boolean(
+      title.trim() ||
+      description.trim() ||
+      revisionNotes.trim() ||
+      referenceUrl.trim() ||
+      resultUrl.trim() ||
+      progress > 0,
+    );
+  }, [initialTask, title, description, category, phase, priority, picId, startDate, deadline, status, progress, reviewStatus, revisionNotes, referenceUrl, resultUrl]);
+
+  useEffect(() => {
+    if (!isOpen || initialTask) return;
+    if (!title.trim() && !description.trim() && !revisionNotes.trim() && !referenceUrl.trim() && !resultUrl.trim() && progress === 0) {
+      clearDraft(draftKey);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      saveDraft<TaskDraft>(draftKey, {
+        title,
+        description,
+        category,
+        phase,
+        priority,
+        picId,
+        startDate,
+        deadline,
+        status,
+        progress,
+        reviewStatus,
+        revisionNotes,
+        referenceUrl,
+        resultUrl,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, initialTask, draftKey, title, description, category, phase, priority, picId, startDate, deadline, status, progress, reviewStatus, revisionNotes, referenceUrl, resultUrl]);
+
+  const requestClose = useCallback(() => {
+    if (isDirty) {
+      setConfirmClose(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmClose) {
+          setConfirmClose(false);
+        } else {
+          requestClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, confirmClose, requestClose]);
+
+  const filteredMembers = useMemo(() => {
+    const q = picQuery.trim().toLowerCase();
+    if (!q) return members;
+    return members.filter((m) => m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q));
+  }, [members, picQuery]);
+
+  const mergedRoleSuggestions = useMemo(() => {
+    const set = new Set([...DEFAULT_ROLES, ...roleSuggestions]);
+    return Array.from(set);
+  }, [roleSuggestions]);
+
+  const inlineDateError = deadline && startDate && deadline < startDate ? 'Deadline tidak boleh lebih awal dari tanggal mulai.' : '';
+  const needsRevisionNote = status === 'Revisi' || reviewStatus === 'Perlu revisi';
+  const inlineRefError = referenceUrl.trim() && !sanitizeExternalUrl(referenceUrl.trim()) ? 'Gunakan awalan https:// atau http://' : '';
+  const inlineResError = resultUrl.trim() && !sanitizeExternalUrl(resultUrl.trim()) ? 'Gunakan awalan https:// atau http://' : '';
+  const duplicateTitleWarning = useMemo(() => {
+    const clean = title.trim().toLowerCase();
+    if (!clean) return '';
+    if (initialTask && initialTask.title.trim().toLowerCase() === clean) return '';
+    return titleSuggestions.some((s) => s.trim().toLowerCase() === clean)
+      ? `Judul "${title.trim()}" sudah pernah dipakai di kegiatan ini.`
+      : '';
+  }, [title, initialTask, titleSuggestions]);
+  const hasConflict = Boolean(initialTask && latestUpdatedAt && latestUpdatedAt !== initialTask.updatedAt);
+  const currentSnapshot = useMemo<TaskDraft>(
+    () => ({
+      title, description, category, phase, priority, picId, startDate, deadline,
+      status, progress, reviewStatus, revisionNotes, referenceUrl, resultUrl,
+    }),
+    [title, description, category, phase, priority, picId, startDate, deadline, status, progress, reviewStatus, revisionNotes, referenceUrl, resultUrl],
+  );
+
+  function applySnapshot(snap: TaskDraft) {
+    setTitle(snap.title);
+    setDescription(snap.description);
+    setCategory(snap.category);
+    setPhase(snap.phase);
+    setPriority(snap.priority);
+    setPicId(snap.picId);
+    setStartDate(snap.startDate);
+    setDeadline(snap.deadline);
+    setStatus(snap.status);
+    setProgress(snap.progress);
+    setReviewStatus(snap.reviewStatus);
+    setRevisionNotes(snap.revisionNotes);
+    setReferenceUrl(snap.referenceUrl);
+    setResultUrl(snap.resultUrl);
   }
 
-  const addReferenceLink = () => {
-    if (!newRefLink.trim()) return
-    setReferenceLinks([...referenceLinks, newRefLink.trim()])
-    setNewRefLink('')
+  function pushUndoSnapshot(e: React.FocusEvent<HTMLFormElement>) {
+    if (!e.target.matches('input,textarea,select')) return;
+    setUndoStack((prev) => {
+      const top = prev[prev.length - 1];
+      return top && JSON.stringify(top) === JSON.stringify(currentSnapshot) ? prev : [...prev.slice(-19), currentSnapshot];
+    });
   }
 
-  const removeReferenceLink = (index: number) => {
-    setReferenceLinks(referenceLinks.filter((_, i) => i !== index))
+  function handleUndo() {
+    const current = JSON.stringify(currentSnapshot);
+    let index = undoStack.length - 1;
+    while (index >= 0 && JSON.stringify(undoStack[index]) === current) index -= 1;
+    if (index < 0) return;
+    const prevSnap = undoStack[index];
+    setRedoStack((r) => [...r.slice(-19), currentSnapshot]);
+    setUndoStack(undoStack.slice(0, index));
+    applySnapshot(prevSnap);
   }
 
-  const addResultLink = () => {
-    if (!newResLink.trim()) return
-    setResultLinks([...resultLinks, newResLink.trim()])
-    setNewResLink('')
+  function handleRedo() {
+    if (redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u.slice(-19), currentSnapshot]);
+    setRedoStack((r) => r.slice(0, -1));
+    applySnapshot(nextSnap);
   }
 
-  const removeResultLink = (index: number) => {
-    setResultLinks(resultLinks.filter((_, i) => i !== index))
+  if (!isOpen) return null;
+
+  function resetNewTaskFields() {
+    clearDraft(draftKey);
+    setDraftRestored(false);
+    setTitle('');
+    setDescription('');
+    setCategory('Administrasi');
+    setPhase('Pra-acara');
+    setPriority('Sedang');
+    setPicId(members[0]?.id ?? '');
+    setStartDate(today);
+    setDeadline(today);
+    setStatus('Belum dikerjakan');
+    setProgress(0);
+    setReviewStatus('Belum diajukan');
+    setRevisionNotes('');
+    setReferenceUrl('');
+    setResultUrl('');
+    setError('');
   }
 
-  // --- Task templates ---
-  const openTemplatePicker = () => {
-    setTemplateMode('pick')
-    setIsTemplateModalOpen(true)
+  function handleQuickAddPic() {
+    if (!onAddMember) return;
+    if (!quickPicName.trim() || !quickPicRole.trim()) {
+      setQuickPicError('Nama dan divisi/peran anggota wajib diisi.');
+      return;
+    }
+    const newMember: Member = {
+      id: crypto.randomUUID(),
+      organizationId,
+      name: quickPicName.trim(),
+      role: quickPicRole.trim(),
+      email: quickPicEmail.trim(),
+      phone: '',
+      avatarColor: '#3F3F46',
+      isActive: true,
+      deletedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    onAddMember(newMember);
+    setPicId(newMember.id);
+    setPicQuery('');
+    setQuickPicName('');
+    setQuickPicRole('');
+    setQuickPicEmail('');
+    setQuickPicError('');
+    setShowQuickPic(false);
+    setError('');
   }
 
-  const openTemplateManager = () => {
-    setTemplateMode('manage')
-    setIsTemplateModalOpen(true)
-  }
-
-  const handleUseTemplate = (template: TaskTemplate) => {
-    const applied = applyTemplateToTask(template, startDate)
-
-    setTitle((applied.title as string) || '')
-    setDescription(applied.description || '')
-    setCategory(applied.category || 'Desain')
-    setPhase(applied.phase || 'Pra-acara')
-    setPriority(applied.priority || 'Sedang')
-    if (applied.pic_id) setPicId(applied.pic_id as string)
-    if (applied.start_date) setStartDate(applied.start_date)
-    if (applied.deadline) setDeadline(applied.deadline)
-    setErrors([])
-    setIsTemplateModalOpen(false)
-  }
-
-  const handleSaveTemplate = (template: TaskTemplateDraft) => {
-    storageService.saveTaskTemplate(template)
-    loadTemplates()
-  }
-
-  const handleDeleteTemplate = (id: string) => {
-    storageService.deleteTaskTemplate(id)
-    loadTemplates()
-  }
-
-  const quickTemplates = [...templates]
-    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-    .slice(0, 5)
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    if (!organizationId) {
-      setErrors([
-        {
-          field: 'general',
-          message: 'Buat atau pilih organisasi terlebih dahulu sebelum menambah tugas.',
-        },
-      ])
-      return
+  function submit(keepOpen: boolean) {
+    const err = validateTaskInput({
+      title,
+      picId,
+      startDate,
+      deadline,
+      status,
+      progress,
+      reviewStatus,
+      revisionNotes,
+    });
+    if (err) {
+      setError(err);
+      return;
     }
 
-    if (!taskToEdit && !activityId) {
-      setErrors([
-        {
-          field: 'general',
-          message: 'Buat atau aktifkan kegiatan terlebih dahulu sebelum menambah tugas.',
-        },
-      ])
-      return
+    const rawRef = referenceUrl.trim();
+    const rawRes = resultUrl.trim();
+    const safeRef = rawRef ? sanitizeExternalUrl(rawRef) : null;
+    const safeRes = rawRes ? sanitizeExternalUrl(rawRes) : null;
+    if (rawRef && !safeRef) {
+      setError('Tautan brief / referensi harus diawali https:// atau http://.');
+      return;
+    }
+    if (rawRes && !safeRes) {
+      setError('Tautan hasil pekerjaan harus diawali https:// atau http://.');
+      return;
     }
 
-    const taskPayload: Partial<Task> = {
-      organization_id: organizationId,
-      activity_id: taskToEdit ? taskToEdit.activity_id : activityId,
+    const now = new Date().toISOString();
+    const base: Task = {
+      id: initialTask?.id ?? crypto.randomUUID(),
+      organizationId,
+      activityId,
       title: title.trim(),
       description: description.trim(),
       category,
       phase,
       priority,
-      pic_id: picId,
-      start_date: startDate,
+      picId,
+      startDate,
       deadline,
       status,
       progress: Number(progress),
-      review_status: reviewStatus,
-      revision_notes: revisionNotes.trim(),
-      reference_links: referenceLinks,
-      result_links: resultLinks,
-      completed_at: status === 'Selesai' ? (taskToEdit?.completed_at || new Date().toISOString()) : null,
-      is_archived: taskToEdit ? taskToEdit.is_archived : false,
+      reviewStatus,
+      revisionNotes: revisionNotes.trim(),
+      referenceLinks: safeRef ? [{ label: 'Referensi', url: safeRef }] : [],
+      resultLinks: safeRes ? [{ label: 'Hasil', url: safeRes }] : [],
+      sortOrder: initialTask?.sortOrder ?? 999,
+      completedAt: initialTask?.completedAt ?? null,
+      isArchived: initialTask?.isArchived ?? false,
+      deletedAt: initialTask?.deletedAt ?? null,
+      createdAt: initialTask?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    const normalized = normalizeTaskRules(base, now);
+    if (!initialTask) {
+      clearDraft(draftKey);
+      setDraftRestored(false);
     }
-
-    const validationErrors = validateTask(taskPayload)
-    if (validationErrors.length > 0) {
-      setErrors(validationErrors)
-      return
-    }
-
-    setErrors([])
-    setIsSubmitting(true)
-
-    try {
-      await onSave(taskPayload)
-      onClose()
-    } catch (err: any) {
-      setErrors([{ field: 'general', message: err.message || 'Terjadi kesalahan saat menyimpan.' }])
-    } finally {
-      setIsSubmitting(false)
+    onSave(normalized, keepOpen);
+    if (keepOpen) {
+      setTitle('');
+      setDescription('');
+      setProgress(0);
+      setStatus('Belum dikerjakan');
+      setReviewStatus('Belum diajukan');
+      setRevisionNotes('');
+      setError('');
     }
   }
 
-  const getFieldError = (field: string) => errors.find((e) => e.field === field)?.message
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto animate-fade-in">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full border border-slate-200 overflow-hidden my-8">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">
-              {taskToEdit ? 'Edit Tugas' : 'Tambah Tugas Baru'}
-            </h3>
-            <p className="text-xs text-slate-500">
-              Isi informasi tugas secara lengkap dan tentukan penanggung jawab.
-            </p>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="task-modal-title"
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="kendali-spring-in flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-[14px] border sm:rounded-[14px]"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-strong)',
+          boxShadow: 'var(--shadow-popover)',
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 border-b px-5 py-4" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="min-w-0">
+            <h2 id="task-modal-title" className="font-display text-base font-semibold uppercase tracking-wide">
+              {initialTask ? 'Ubah Tugas' : 'Buat Tugas Baru'}
+            </h2>
+            {!initialTask && isDirty && (
+              <p className="mt-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                {draftRestored ? 'Draf sebelumnya dipulihkan dan tersimpan otomatis.' : 'Perubahan disimpan otomatis sebagai draf.'}
+              </p>
+            )}
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-200/60 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="Urungkan perubahan form"
+              aria-label="Urungkan perubahan form"
+              className="flex h-9 w-9 items-center justify-center rounded-[6px] border disabled:opacity-35"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title="Ulangi perubahan form"
+              aria-label="Ulangi perubahan form"
+              className="flex h-9 w-9 items-center justify-center rounded-[6px] border disabled:opacity-35"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPreview((v) => !v)}
+              title="Pratinjau data sebelum simpan"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-[6px] border px-2.5 text-xs font-medium"
+              style={{ borderColor: showPreview ? 'var(--primary)' : 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Pratinjau</span>
+            </button>
+            {!initialTask && (isDirty || draftRestored) && (
+              <button
+                type="button"
+                onClick={resetNewTaskFields}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-[6px] border px-2.5 text-xs font-medium"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Bersihkan</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={requestClose}
+              aria-label="Tutup modal tugas"
+              className="flex h-11 w-11 items-center justify-center rounded-[6px] border"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
-          {/* General Error Banner */}
-          {errors.some((e) => e.field === 'general') && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{getFieldError('general')}</span>
-            </div>
-          )}
+        {hasConflict && (
+          <div role="alert" className="border-b px-5 py-2.5 text-xs font-medium" style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-fg)' }}>
+            Konflik terdeteksi: tugas ini baru saja diperbarui di tempat lain saat form masih terbuka. Periksa ulang sebelum menyimpan.
+          </div>
+        )}
 
-          {/* Title */}
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-              Judul Tugas <span className="text-red-500">*</span>
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Contoh: Desain Brosur Sponsor & Pamflet"
-              className={`w-full px-3.5 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none transition ${
-                getFieldError('title') ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
-              }`}
-            />
-            {getFieldError('title') && (
-              <p className="mt-1 text-xs text-red-600 font-medium">{getFieldError('title')}</p>
-            )}
+        {showPreview && (
+          <div className="space-y-1.5 border-b px-5 py-3 text-xs" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}>
+            <p className="font-semibold">Pratinjau sebelum simpan</p>
+            <p><span style={{ color: 'var(--text-secondary)' }}>Judul:</span> {title.trim() || '(kosong)'}</p>
+            <p><span style={{ color: 'var(--text-secondary)' }}>PIC:</span> {members.find((m) => m.id === picId)?.name ?? '(belum dipilih)'} · {category} · {phase}</p>
+            <p><span style={{ color: 'var(--text-secondary)' }}>Jadwal:</span> {startDate} s.d. {deadline} · Prioritas {priority} · {status} ({progress}%)</p>
+          </div>
+        )}
 
-            {/* Template Shortcuts */}
-            <div className="mt-2 flex items-center gap-2 flex-wrap">
+        {confirmClose && (
+          <div
+            role="alertdialog"
+            aria-label="Konfirmasi tutup form"
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3 text-sm"
+            style={{ backgroundColor: 'var(--warning-bg)', borderColor: 'var(--warning-border)', color: 'var(--warning-fg)' }}
+          >
+            <span className="font-medium">
+              {initialTask ? 'Perubahan belum disimpan. Tutup dan buang perubahan?' : 'Form belum dikirim. Ingin menyimpan sebagai draf atau membuang isian?'}
+            </span>
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={openTemplatePicker}
-                className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition flex items-center gap-1.5"
+                onClick={() => setConfirmClose(false)}
+                className="min-h-[38px] rounded-[6px] border px-3 text-xs font-semibold"
+                style={{ borderColor: 'var(--warning-border)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
               >
-                <Layers className="w-3.5 h-3.5" />
-                Gunakan Template
+                Lanjut mengedit
               </button>
-
-              <button
-                type="button"
-                onClick={openTemplateManager}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition"
-              >
-                Kelola Template
-              </button>
-
-              {quickTemplates.map((template) => (
+              {!initialTask && (
                 <button
-                  key={template.id}
                   type="button"
-                  onClick={() => handleUseTemplate(template)}
-                  title={`Terapkan template: ${template.name}`}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:border-emerald-400 hover:text-emerald-700 transition max-w-[180px] truncate"
+                  onClick={() => {
+                    saveDraft<TaskDraft>(draftKey, {
+                      title, description, category, phase, priority, picId, startDate, deadline,
+                      status, progress, reviewStatus, revisionNotes, referenceUrl, resultUrl,
+                    });
+                    setConfirmClose(false);
+                    onClose();
+                  }}
+                  className="min-h-[38px] rounded-[6px] px-3 text-xs font-semibold"
+                  style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
                 >
-                  {template.name}
+                  Simpan draf & tutup
                 </button>
-              ))}
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!initialTask) clearDraft(draftKey);
+                  setConfirmClose(false);
+                  onClose();
+                }}
+                className="min-h-[38px] rounded-[6px] border px-3 text-xs font-semibold"
+                style={{ borderColor: 'var(--danger-border)', color: 'var(--danger-fg)', backgroundColor: 'var(--bg-surface)' }}
+              >
+                Buang & tutup
+              </button>
             </div>
           </div>
+        )}
 
-          {/* Description */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit(false);
+          }}
+          onFocus={pushUndoSnapshot}
+          onChange={() => setRedoStack([])}
+          className="flex-1 space-y-4 overflow-y-auto px-5 py-4"
+        >
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-              Deskripsi Tugas
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="t-title" className="block text-sm font-medium">
+                Judul tugas
+              </label>
+              {title && (
+                <button
+                  type="button"
+                  onClick={() => setTitle('')}
+                  className="text-xs font-medium"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Hapus teks
+                </button>
+              )}
+            </div>
+            <input
+              id="t-title"
+              type="text"
+              list="task-title-suggestions"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError('');
+              }}
+              placeholder="Contoh: Finalisasi rundown acara utama"
+              className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: duplicateTitleWarning ? 'var(--warning-border)' : 'var(--border-strong)', color: 'var(--text-primary)' }}
+            />
+            {duplicateTitleWarning && (
+              <p role="status" className="mt-1 text-xs font-medium" style={{ color: 'var(--warning-fg)' }}>
+                {duplicateTitleWarning}
+              </p>
+            )}
+            {titleSuggestions.length > 0 && (
+              <datalist id="task-title-suggestions">
+                {titleSuggestions.map((s) => (
+                  <option key={s} value={s} />
+                ))}
+              </datalist>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="t-desc" className="block text-sm font-medium">
+              Deskripsi dan instruksi
             </label>
             <textarea
-              rows={3}
+              id="t-desc"
+              rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Rincian instruksi pengerjaan, spesifikasi ukuran, materi konten, dll..."
-              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none transition resize-none"
+              className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
             />
           </div>
 
-          {/* 3-Column: Category, Phase, Priority */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+              <label htmlFor="t-cat" className="block text-xs font-medium">
                 Kategori
               </label>
               <select
+                id="t-cat"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as TaskCategory)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
               >
                 {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
+                  <option key={c} value={c}>{c}</option>
                 ))}
               </select>
             </div>
-
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Fase Acara
+              <label htmlFor="t-phase" className="block text-xs font-medium">
+                Fase
               </label>
               <select
+                id="t-phase"
                 value={phase}
                 onChange={(e) => setPhase(e.target.value as TaskPhase)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
               >
                 {PHASES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
+                  <option key={p} value={p}>{p}</option>
                 ))}
               </select>
             </div>
-
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+              <label htmlFor="t-prio" className="block text-xs font-medium">
                 Prioritas
               </label>
               <select
+                id="t-prio"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
               >
                 {PRIORITIES.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
+                  <option key={p} value={p}>{p}</option>
                 ))}
               </select>
             </div>
           </div>
 
-          {/* PIC & Dates */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {/* PIC */}
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Penanggung Jawab (PIC) <span className="text-red-500">*</span>
+          <div className="space-y-3 rounded-[10px] border p-3.5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="t-pic" className="block text-xs font-semibold">
+                PIC (Penanggung Jawab)
               </label>
-              <select
-                value={picId}
-                onChange={(e) => setPicId(e.target.value)}
-                className={`w-full px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
-                  getFieldError('pic_id') ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
-                }`}
-              >
-                <option value="">-- Pilih PIC --</option>
-                {activeMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.role})
-                  </option>
-                ))}
-              </select>
-              {getFieldError('pic_id') && (
-                <p className="mt-1 text-xs text-red-600 font-medium">{getFieldError('pic_id')}</p>
+              {onAddMember && (
+                <button
+                  type="button"
+                  onClick={() => setShowQuickPic((v) => !v)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-[6px] border px-2.5 text-xs font-semibold"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {showQuickPic ? 'Tutup form anggota' : 'Tambah PIC baru di sini'}
+                </button>
               )}
             </div>
 
-            {/* Start Date */}
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Tanggal Mulai <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-              />
-            </div>
-
-            {/* Deadline */}
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Deadline <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                className={`w-full px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
-                  getFieldError('deadline') ? 'border-red-500 bg-red-50/30' : 'border-slate-300'
-                }`}
-              />
-              {getFieldError('deadline') && (
-                <p className="mt-1 text-xs text-red-600 font-medium">{getFieldError('deadline')}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Status & Review Status & Progress */}
-          <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {/* Status */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                  Status Tugas
-                </label>
-                <select
-                  value={status}
-                  onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none bg-white"
-                >
-                  {STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Review Status */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                  Status Review
-                </label>
-                <select
-                  value={reviewStatus}
-                  onChange={(e) => handleReviewStatusChange(e.target.value as TaskReviewStatus)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none bg-white"
-                >
-                  {REVIEW_STATUSES.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Progress */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Progres ({progress}%)
-                  </label>
-                  {status === 'Selesai' && (
-                    <span className="text-[10px] font-semibold text-emerald-600">Otomatis 100%</span>
-                  )}
-                </div>
+            {members.length > 4 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2" style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
                 <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="5"
-                  value={progress}
-                  disabled={status === 'Selesai'}
-                  onChange={(e) => setProgress(Number(e.target.value))}
-                  className="w-full accent-emerald-600 cursor-pointer disabled:opacity-60"
+                  type="search"
+                  aria-label="Cari anggota PIC"
+                  value={picQuery}
+                  onChange={(e) => setPicQuery(e.target.value)}
+                  placeholder="Cari nama atau divisi PIC..."
+                  className="w-full rounded-[6px] border py-1.5 pl-8 pr-3 text-xs"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                 />
-                {getFieldError('progress') && (
-                  <p className="mt-1 text-xs text-red-600 font-medium">{getFieldError('progress')}</p>
-                )}
               </div>
-            </div>
+            )}
 
-            {/* Revision Notes (Shown or Highlighted if Status is Revisi / Perlu Revisi) */}
-            {(status === 'Revisi' || reviewStatus === 'Perlu revisi') && (
-              <div className="pt-2 border-t border-slate-200">
-                <label className="block text-xs font-bold uppercase tracking-wider text-amber-800 mb-1">
-                  Catatan Revisi <span className="text-red-500">*</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={revisionNotes}
-                  onChange={(e) => setRevisionNotes(e.target.value)}
-                  placeholder="Jelaskan bagian mana yang perlu diperbaiki oleh penanggung jawab..."
-                  className={`w-full px-3 py-2 text-sm border rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none transition resize-none ${
-                    getFieldError('revision_notes')
-                      ? 'border-red-500 bg-red-50/30'
-                      : 'border-amber-300 bg-amber-50/30'
-                  }`}
-                />
-                {getFieldError('revision_notes') && (
-                  <p className="mt-1 text-xs text-red-600 font-medium">
-                    {getFieldError('revision_notes')}
+            <select
+              id="t-pic"
+              value={picId}
+              onChange={(e) => setPicId(e.target.value)}
+              className="w-full rounded-[6px] border px-2.5 py-2 text-sm"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+            >
+              <option value="">{members.length === 0 ? 'Belum ada anggota, tambah di tombol atas' : 'Pilih anggota'}</option>
+              {filteredMembers.map((m) => (
+                <option key={m.id} value={m.id}>{m.name} ({m.role})</option>
+              ))}
+            </select>
+
+            {showQuickPic && onAddMember && (
+              <div className="space-y-2.5 rounded-[8px] border p-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}>
+                <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Anggota baru langsung dipilih sebagai PIC tanpa menghilangkan ketikan tugas Anda.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    aria-label="Nama anggota baru"
+                    value={quickPicName}
+                    onChange={(e) => { setQuickPicName(e.target.value); if (quickPicError) setQuickPicError(''); }}
+                    placeholder="Nama anggota"
+                    className="rounded-[6px] border px-2.5 py-1.5 text-sm"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    list="quick-pic-role-suggestions"
+                    aria-label="Divisi atau peran anggota baru"
+                    value={quickPicRole}
+                    onChange={(e) => { setQuickPicRole(e.target.value); if (quickPicError) setQuickPicError(''); }}
+                    placeholder="Divisi / peran"
+                    className="rounded-[6px] border px-2.5 py-1.5 text-sm"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="email"
+                    aria-label="Email anggota baru (opsional)"
+                    value={quickPicEmail}
+                    onChange={(e) => setQuickPicEmail(e.target.value)}
+                    placeholder="Email (opsional)"
+                    className="rounded-[6px] border px-2.5 py-1.5 text-sm"
+                    style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+                <datalist id="quick-pic-role-suggestions">
+                  {mergedRoleSuggestions.map((r) => (
+                    <option key={r} value={r} />
+                  ))}
+                </datalist>
+                {quickPicError && (
+                  <p role="alert" className="text-xs font-medium" style={{ color: 'var(--danger-fg)' }}>
+                    {quickPicError}
                   </p>
                 )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleQuickAddPic}
+                    className="min-h-[38px] rounded-[6px] px-3.5 text-xs font-semibold"
+                    style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
+                  >
+                    Simpan & pilih PIC
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Links Section (Reference Links & Result Links) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Reference Links */}
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Tautan Referensi / Brief
+              <label htmlFor="t-start" className="block text-xs font-medium">
+                Tanggal mulai
               </label>
-              <div className="flex gap-2 mb-2">
-                <input
-                  type="url"
-                  value={newRefLink}
-                  onChange={(e) => setNewRefLink(e.target.value)}
-                  placeholder="https://drive.google.com/..."
-                  className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={addReferenceLink}
-                  className="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-lg transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="space-y-1 max-h-24 overflow-y-auto">
-                {referenceLinks.map((link, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between text-xs bg-slate-100 px-2.5 py-1 rounded-md text-slate-700"
-                  >
-                    <span className="truncate max-w-[200px]">{link}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeReferenceLink(idx)}
-                      className="text-slate-400 hover:text-red-600 p-0.5"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <input
+                id="t-start"
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              />
             </div>
-
-            {/* Result Links */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                Tautan Hasil / Bukti Pekerjaan
+              <label htmlFor="t-dead" className="block text-xs font-medium">
+                Deadline (WIB)
               </label>
-              <div className="flex gap-2 mb-2">
-                <input
-                  type="url"
-                  value={newResLink}
-                  onChange={(e) => setNewResLink(e.target.value)}
-                  placeholder="https://figma.com/... atau google drive"
-                  className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={addResultLink}
-                  className="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-lg transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="space-y-1 max-h-24 overflow-y-auto">
-                {resultLinks.map((link, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between text-xs bg-slate-100 px-2.5 py-1 rounded-md text-slate-700"
-                  >
-                    <span className="truncate max-w-[200px]">{link}</span>
-                    <button
-                      type="button"
-                      onClick={() => removeResultLink(idx)}
-                      className="text-slate-400 hover:text-red-600 p-0.5"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <input
+                id="t-dead"
+                type="date"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: inlineDateError ? 'var(--danger-border)' : 'var(--border-strong)', color: 'var(--text-primary)' }}
+              />
+              {inlineDateError && (
+                <p role="alert" className="mt-1 text-xs font-medium" style={{ color: 'var(--danger-fg)' }}>
+                  {inlineDateError}
+                </p>
+              )}
             </div>
           </div>
 
-          {/* Footer Actions */}
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="t-status" className="block text-xs font-medium">
+                Status tugas
+              </label>
+              <select
+                id="t-status"
+                value={status}
+                onChange={(e) => {
+                  const next = e.target.value as TaskStatus;
+                  setStatus(next);
+                  if (next === 'Selesai') setProgress(100);
+                  if (next === 'Belum dikerjakan') setProgress(0);
+                }}
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="t-review" className="block text-xs font-medium">
+                Status review
+              </label>
+              <select
+                id="t-review"
+                value={reviewStatus}
+                onChange={(e) => setReviewStatus(e.target.value as ReviewStatus)}
+                className="mt-1 w-full rounded-[6px] border px-2.5 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                {REVIEWS.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="t-prog" className="flex justify-between text-xs font-medium">
+              <span>Progres pengerjaan</span>
+              <span className="font-mono-num">{progress}%</span>
+            </label>
+            <input
+              id="t-prog"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={progress}
+              onChange={(e) => setProgress(Number(e.target.value))}
+              className="mt-2 w-full"
+            />
+          </div>
+
+          {needsRevisionNote && (
+            <div>
+              <label htmlFor="t-revnotes" className="block text-xs font-semibold" style={{ color: 'var(--warning-fg)' }}>
+                Catatan revisi (wajib diisi)
+              </label>
+              <textarea
+                id="t-revnotes"
+                rows={2}
+                value={revisionNotes}
+                onChange={(e) => setRevisionNotes(e.target.value)}
+                placeholder="Tuliskan bagian yang perlu diperbaiki"
+                className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--warning-border)', color: 'var(--text-primary)' }}
+              />
+            </div>
+          )}
+
+          {!needsRevisionNote && revisionNotes && (
+            <div>
+              <label htmlFor="t-revnotes" className="block text-xs font-medium">
+                Catatan revisi (opsional)
+              </label>
+              <textarea
+                id="t-revnotes"
+                rows={2}
+                value={revisionNotes}
+                onChange={(e) => setRevisionNotes(e.target.value)}
+                className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              />
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="t-ref" className="block text-xs font-medium">
+                Tautan brief / referensi
+              </label>
+              <input
+                id="t-ref"
+                type="url"
+                value={referenceUrl}
+                onChange={(e) => setReferenceUrl(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: inlineRefError ? 'var(--danger-border)' : 'var(--border-strong)', color: 'var(--text-primary)' }}
+              />
+              {inlineRefError && <p className="mt-1 text-xs" style={{ color: 'var(--danger-fg)' }}>{inlineRefError}</p>}
+            </div>
+            <div>
+              <label htmlFor="t-res" className="block text-xs font-medium">
+                Tautan hasil pekerjaan
+              </label>
+              <input
+                id="t-res"
+                type="url"
+                value={resultUrl}
+                onChange={(e) => setResultUrl(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 w-full rounded-[6px] border px-3 py-2 text-sm"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: inlineResError ? 'var(--danger-border)' : 'var(--border-strong)', color: 'var(--text-primary)' }}
+              />
+              {inlineResError && <p className="mt-1 text-xs" style={{ color: 'var(--danger-fg)' }}>{inlineResError}</p>}
+            </div>
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="rounded-[6px] border px-3 py-2 text-sm"
+              style={{ color: 'var(--danger-fg)', backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)' }}
+            >
+              {error}
+            </p>
+          )}
+        </form>
+
+        <div
+          className="safe-bottom-pad flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div>
+            {initialTask && onDelete && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDelete(initialTask);
+                  onClose();
+                }}
+                className="min-h-[44px] rounded-[6px] border px-3 text-sm font-medium"
+                style={{ color: 'var(--danger-fg)', borderColor: 'var(--danger-border)' }}
+              >
+                Pindahkan ke sampah
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!initialTask && (
+              <button
+                type="button"
+                onClick={() => submit(true)}
+                className="min-h-[44px] rounded-[6px] border px-3 text-sm font-medium"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                Simpan & tambah lagi
+              </button>
+            )}
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition"
+              onClick={() => submit(false)}
+              className="min-h-[44px] rounded-[6px] px-4 text-sm font-semibold"
+              style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
             >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm transition flex items-center gap-2"
-            >
-              {isSubmitting ? 'Menyimpan...' : taskToEdit ? 'Simpan Perubahan' : 'Buat Tugas'}
+              {initialTask ? 'Simpan perubahan' : 'Buat tugas'}
             </button>
           </div>
-        </form>
+        </div>
       </div>
-
-      {/* Task Template Modal (pilih / kelola template) */}
-      {createPortal(
-        <TaskTemplateModal
-          isOpen={isTemplateModalOpen}
-          onClose={() => setIsTemplateModalOpen(false)}
-          members={members}
-          templates={templates}
-          mode={templateMode}
-          onSave={handleSaveTemplate}
-          onDelete={handleDeleteTemplate}
-          onUse={handleUseTemplate}
-        />,
-        document.body
-      )}
     </div>
-  )
+  );
 }

@@ -1,63 +1,47 @@
 import { test, expect } from '@playwright/test'
 
-test.describe('Aplikasi Monitoring Tugas Organisasi (OrgTaskFlow)', () => {
+test.describe('Aplikasi Monitoring Tugas Organisasi (Kendali)', () => {
   test.beforeEach(async ({ page }) => {
-    // Open app
     await page.goto('/')
-    await page.waitForLoadState('domcontentloaded')
+    await page.getByRole('button', { name: 'Coba Mode Demo Instan' }).click()
+    await expect(page.getByRole('heading', { name: 'Ringkasan' })).toBeVisible()
   })
 
-  test('menampilkan judul aplikasi, organisasi demo, dan ringkasan dashboard', async ({ page }) => {
-    await expect(page.getByText('OrgTaskFlow')).toBeVisible()
-    await expect(page.getByText(/Data Demo/)).toBeVisible()
-    await expect(page.getByText('Penyelesaian Tugas')).toBeVisible()
-    await expect(page.getByText('Distribusi Status Tugas')).toBeVisible()
-    await expect(page.getByText('Ringkasan Tugas per Staf')).toBeVisible()
+  test('menampilkan identitas Kendali, mode demo, dan ringkasan dashboard', async ({ page }) => {
+    await expect(page.getByText('Kendali').first()).toBeVisible()
+    await expect(page.getByText('DEMO', { exact: true })).toBeVisible()
+    await expect(page.getByText('[DEMO] Seminar Nasional Teknologi').first()).toBeVisible()
   })
 
-  test('dapat beralih antar tab navigasi dan memfilter tugas', async ({ page }) => {
-    // Navigate to tasks tab
-    await page.click('button:has-text("Daftar Tugas")')
-    await expect(page.getByPlaceholder('Cari judul tugas, deskripsi, atau nama staf...')).toBeVisible()
+  test('dapat beralih ke tab Tugas, memfilter pencarian, dan menghapus pencarian', async ({ page }) => {
+    await page.getByRole('navigation', { name: 'Navigasi utama' }).getByRole('button', { name: 'Tugas' }).click()
+    const searchInput = page.getByPlaceholder('Cari tugas, kategori, atau PIC...')
+    await expect(searchInput).toBeVisible()
 
-    // Test filter search
-    const searchInput = page.getByPlaceholder('Cari judul tugas, deskripsi, atau nama staf...')
-    await searchInput.fill('Proposal')
+    await searchInput.fill('poster')
+    await expect(page.getByRole('button', { name: '[DEMO] Finalisasi poster utama dan banner panggung', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '[DEMO] Pengiriman surat undangan pembicara', exact: true })).not.toBeVisible()
 
-    await expect(page.getByText(/Proposal dan Pengajuan Dana Sponsor/)).toBeVisible()
-    await expect(page.getByText(/Uji Coba Alat Streaming/)).not.toBeVisible()
-
-    // Clear search
-    await searchInput.clear()
-    await expect(page.getByText(/Uji Coba Alat Streaming/)).toBeVisible()
+    await page.getByRole('button', { name: 'Hapus pencarian' }).click()
+    await expect(page.getByRole('button', { name: '[DEMO] Pengiriman surat undangan pembicara', exact: true })).toBeVisible()
   })
 
-  test('dapat membuka modal detail tugas dan melihat informasi lengkap', async ({ page }) => {
-    await page.click('button:has-text("Daftar Tugas")')
-    
-    // Click on a task row
-    await page.locator('text=/Proposal dan Pengajuan/').first().click()
+  test('dapat membuka modal ubah tugas, melihat pratinjau, dan menutup modal', async ({ page }) => {
+    await page.getByRole('navigation', { name: 'Navigasi utama' }).getByRole('button', { name: 'Tugas' }).click()
+    await page.getByRole('button', { name: '[DEMO] Finalisasi poster utama dan banner panggung', exact: true }).click()
 
-    // Verify detail modal
-    await expect(page.getByText('Aksi Cepat Status')).toBeVisible()
-    await expect(page.getByText(/Tautan Referensi/)).toBeVisible()
-
-    // Close modal
-    await page.click('button:has-text("Tutup")')
+    await expect(page.getByRole('heading', { name: 'Ubah Tugas' })).toBeVisible()
+    await page.getByRole('button', { name: 'Pratinjau' }).click()
+    await expect(page.getByText('Pratinjau sebelum simpan')).toBeVisible()
+    await page.getByRole('button', { name: 'Tutup modal tugas' }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
   })
 
-  test('dapat membuka pusat peringatan deadline dan notifikasi in-app', async ({ page }) => {
-    // Click bell icon
-    await page.click('button[title*="Peringatan Deadline"]')
-    await expect(page.getByText('Pusat Peringatan & Deadline')).toBeVisible()
-    await expect(page.getByText(/Peringatan H-7, H-3, H-1/)).toBeVisible()
-  })
-
-  test('dapat membuka modal pengaturan dan pencadangan Rp0', async ({ page }) => {
-    // Click settings icon
-    await page.click('button[title*="Pengaturan & Backup"]')
-    await expect(page.getByText('Pengaturan & Pencadangan Data')).toBeVisible()
-    await expect(page.getByText(/Operasional Biaya Rp0/)).toBeVisible()
-    await expect(page.getByText('Unduh File Backup (.json)')).toBeVisible()
+  test('dapat membuka Pengaturan, melihat opsi cadangan JSON dan impor CSV', async ({ page }) => {
+    await page.getByRole('navigation', { name: 'Navigasi utama' }).getByRole('button', { name: 'Pengaturan' }).click()
+    await expect(page.getByRole('heading', { name: 'Cadangan & Pemulihan Data' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Ekspor cadangan JSON' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Pulihkan dari JSON' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Impor Tugas CSV' })).toBeVisible()
   })
 })

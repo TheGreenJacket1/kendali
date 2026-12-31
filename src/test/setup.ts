@@ -1,7 +1,6 @@
 import '@testing-library/jest-dom'
 
-// Mock ResizeObserver for Recharts in tests
-;(globalThis as any).ResizeObserver = class ResizeObserver {
+;(globalThis as Record<string, unknown>).ResizeObserver = class ResizeObserver {
   observe() {}
   unobserve() {}
   disconnect() {}
