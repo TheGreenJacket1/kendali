@@ -428,8 +428,8 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
                         borderColor: task.canEdit ? 'var(--border-strong)' : 'var(--border-subtle)',
                       }}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 break-words sm:flex-1">
                           <h2 className="text-[16px] font-bold">{task.title}</h2>
                           <p className="mt-1 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                             PIC: {pic?.name ?? 'Tanpa PIC'} | {task.category} | {task.phase} | Tenggat{' '}
