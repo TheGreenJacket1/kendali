@@ -11,6 +11,8 @@ import type { SupabaseConfig } from '../services/storage';
 import { getSupabaseClient } from '../services/supabase';
 import type { TaskPriority, TaskStatus } from '../types/domain';
 import { formatShortDateID, getDeadlineAlert } from '../utils/deadline';
+import { EMPTY_TASK_FILTERS, matchesTaskFilters, type TaskFilters } from '../utils/taskFilters';
+import { TaskFilterBar } from './TaskFilterBar';
 import { BrandLogo } from './BrandLogo';
 import { DeadlineBadge, PriorityBadge, StatusBadge } from './StatusBadge';
 
@@ -40,6 +42,7 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TaskStatus>('ALL');
   const [onlyMine, setOnlyMine] = useState(false);
+  const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [drafts, setDrafts] = useState<Record<string, TaskDraft>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -97,6 +100,8 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
     return list.filter((t) => {
       if (statusFilter !== 'ALL' && t.status !== statusFilter) return false;
       if (onlyMine && payload?.memberId && t.picId !== payload.memberId) return false;
+      const alert = getDeadlineAlert({ deadline: t.deadline, status: t.status, isArchived: false, deletedAt: null });
+      if (!matchesTaskFilters(t, alert, filters)) return false;
       if (!q) return true;
       const picName = memberMap.get(t.picId)?.name ?? '';
       return (
@@ -105,7 +110,12 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
         picName.toLowerCase().includes(q)
       );
     });
-  }, [payload, search, statusFilter, onlyMine, memberMap]);
+  }, [payload, search, statusFilter, onlyMine, filters, memberMap]);
+
+  const picOptions = useMemo(() => {
+    const ids = new Set((payload?.tasks ?? []).map((t) => t.picId));
+    return Array.from(ids, (id) => ({ id, name: memberMap.get(id)?.name ?? 'Tanpa PIC' })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [payload, memberMap]);
 
   const stats = useMemo(() => {
     const tasks = payload?.tasks ?? [];
@@ -352,7 +362,10 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
                   <button
                     type="button"
                     aria-pressed={onlyMine}
-                    onClick={() => setOnlyMine((v) => !v)}
+                    onClick={() => {
+                      setOnlyMine((v) => !v);
+                      setFilters((f) => ({ ...f, picId: 'ALL' }));
+                    }}
                     className="min-h-[44px] rounded-[8px] border px-3 text-[13px] font-semibold"
                     style={
                       onlyMine
@@ -389,6 +402,15 @@ export function SharedActivityView({ token, supabaseConfig }: SharedActivityView
                 </select>
               </div>
             </div>
+
+            <TaskFilterBar
+              filters={filters}
+              picOptions={picOptions}
+              onChange={(next) => {
+                setFilters(next);
+                if (next.picId !== 'ALL') setOnlyMine(false);
+              }}
+            />
 
             {visibleTasks.length === 0 ? (
               <div

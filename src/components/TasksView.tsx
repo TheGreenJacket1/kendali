@@ -1,8 +1,10 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { Check, Download, Plus, Search, Trash2, User, X } from 'lucide-react';
 import type { Member, Task, TaskPriority, TaskStatus } from '../types/domain';
-import { formatShortDateID, getDeadlineAlert, isActionableDeadline } from '../utils/deadline';
+import { formatShortDateID, getDeadlineAlert } from '../utils/deadline';
 import { downloadTextFile, tasksToCsv } from '../utils/formHelpers';
+import { EMPTY_TASK_FILTERS, matchesTaskFilters, type TaskFilters } from '../utils/taskFilters';
+import { TaskFilterBar } from './TaskFilterBar';
 import { EmptyState } from './EmptyState';
 import { DeadlineBadge, PriorityBadge, StatusBadge } from './StatusBadge';
 
@@ -35,7 +37,10 @@ export function TasksView({
 }: TasksViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TaskStatus>(initialStatusFilter);
-  const [urgentOnly, setUrgentOnly] = useState(initialUrgentOnly);
+  const [filters, setFilters] = useState<TaskFilters>({
+    ...EMPTY_TASK_FILTERS,
+    deadline: initialUrgentOnly ? 'urgent' : 'ALL',
+  });
   const [mineOnly, setMineOnly] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>('none');
   const [compact, setCompact] = useState(false);
@@ -45,7 +50,7 @@ export function TasksView({
   const [bulkPicId, setBulkPicId] = useState('');
 
   useEffect(() => { setStatusFilter(initialStatusFilter); }, [initialStatusFilter]);
-  useEffect(() => { setUrgentOnly(initialUrgentOnly); }, [initialUrgentOnly]);
+  useEffect(() => { setFilters((f) => ({ ...f, deadline: initialUrgentOnly ? 'urgent' : 'ALL' })); }, [initialUrgentOnly]);
 
   const myMemberIds = useMemo(() => {
     const clean = currentUserEmail.trim().toLowerCase();
@@ -66,7 +71,7 @@ export function TasksView({
     return tasks
       .filter((t) => !t.deletedAt && !t.isArchived)
       .filter((t) => (statusFilter === 'ALL' ? true : t.status === statusFilter))
-      .filter((t) => (urgentOnly ? isActionableDeadline(getDeadlineAlert(t)) : true))
+      .filter((t) => matchesTaskFilters(t, getDeadlineAlert(t), filters))
       .filter((t) => (mineOnly ? myMemberIds.has(t.picId) : true))
       .filter((t) =>
         q
@@ -76,7 +81,12 @@ export function TasksView({
           : true,
       )
       .sort((a, b) => a.sortOrder - b.sortOrder || a.deadline.localeCompare(b.deadline));
-  }, [tasks, search, statusFilter, urgentOnly, mineOnly, myMemberIds, memberMap]);
+  }, [tasks, search, statusFilter, filters, mineOnly, myMemberIds, memberMap]);
+
+  const picOptions = useMemo(() => {
+    const ids = new Set(tasks.filter((t) => !t.deletedAt && !t.isArchived).map((t) => t.picId));
+    return Array.from(ids, (id) => ({ id, name: memberMap.get(id) ?? 'Tanpa PIC' })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [tasks, memberMap]);
 
   const grouped = useMemo(() => {
     if (groupBy === 'none') return [{ label: 'Semua tugas aktif', items: visibleTasks }];
@@ -145,7 +155,10 @@ export function TasksView({
             <button
               type="button"
               aria-pressed={mineOnly}
-              onClick={() => setMineOnly((v) => !v)}
+              onClick={() => {
+                setMineOnly((v) => !v);
+                setFilters((f) => ({ ...f, picId: 'ALL' }));
+              }}
               className="kendali-toggle-squash inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border px-3 text-[13px] font-medium"
               style={
                 mineOnly
@@ -172,20 +185,6 @@ export function TasksView({
             <option value="Revisi">Revisi</option>
             <option value="Selesai">Selesai</option>
           </select>
-
-          <button
-            type="button"
-            aria-pressed={urgentOnly}
-            onClick={() => setUrgentOnly((v) => !v)}
-            className="min-h-[44px] rounded-[6px] border px-3 text-[13px] font-medium"
-            style={
-              urgentOnly
-                ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-fg)' }
-                : { borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }
-            }
-          >
-            Mendesak
-          </button>
 
           <label htmlFor="tasks-group" className="sr-only">Kelompokkan tugas</label>
           <select
@@ -235,6 +234,15 @@ export function TasksView({
           </button>
         </div>
       </div>
+
+      <TaskFilterBar
+        filters={filters}
+        picOptions={picOptions}
+        onChange={(next) => {
+          setFilters(next);
+          if (next.picId !== 'ALL') setMineOnly(false);
+        }}
+      />
 
       {activeSelection.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border px-4 py-3" style={{ backgroundColor: 'var(--bg-surface-elevated)', borderColor: 'var(--border-strong)' }}>
